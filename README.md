@@ -1,4 +1,4 @@
-# TomorrowOS Player (Tizen MVP)
+  # TomorrowOS Player (Tizen V1)
 
 A Tizen-based digital signage player that connects to a CMS via WebSocket, receives content policy commands, and plays playlist items (image/video/widget/web) with brand fallback.
 

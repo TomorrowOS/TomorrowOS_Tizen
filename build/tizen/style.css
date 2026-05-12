@@ -1,0 +1,67 @@
+:root {
+  --color-background: #111;
+  --color-text: #ffffff;
+  --color-primary: #FF8A3D;
+  --font-sans: Arial, sans-serif;
+}
+
+body {
+  margin: 0;
+  height: 100vh;
+  font-family: var(--font-sans);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-background);
+  color: var(--color-text);
+}
+
+.card {
+  text-align: center;
+}
+
+.code {
+  font-size: 72px;
+  letter-spacing: 12px;
+  margin: 24px 0;
+  color: var(--color-primary);
+}
+
+.status {
+  font-size: 24px;
+  opacity: 0.8;
+}
+
+
+
+.contentPanel{
+    display: none;
+    position: fixed;
+    inset: 0;
+    /* background: black; */
+    width: 100vw;
+    height: 100vh;
+}
+
+.DownloadStatus{
+    background: white;
+    font-size: 40px;
+    color: red;
+    width: 50vw;
+    height: 10vh;
+    position:fixed;
+    top:0;
+    left:0;
+    z-index: 999;
+}
+
+
+.contentArea{
+    /* display: none; */
+    /* position: fixed;
+    inset: 0; */
+    background: black;
+    width: 100vw;
+    height: 100vh;
+    z-index: 998;
+}

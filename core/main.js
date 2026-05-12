@@ -316,13 +316,6 @@ function getDeviceInfo() {
     deviceId:window.webapis?.productinfo?.getDuid?.() || null,
     model: window.webapis?.productinfo?.getModel?.() || null,
     firmware: window.webapis?.productinfo?.getFirmware?.() || null,
-    // localStorageState: {
-    //   deviceId: localStorage.getItem("deviceId"),
-    //   pairedDeviceId: localStorage.getItem("pairedDeviceId"),
-    //   hasPairingToken: !!localStorage.getItem("pairingToken"),
-    //   pairedAt: localStorage.getItem("pairedAt")
-    // },
-    systemControlVersion : getSystemControlInfo()
   } }
   catch(err){
      return {
@@ -371,28 +364,6 @@ function getDeviceCapabilities() {
       }
     }
   };
-}
-
-function getSystemControlInfo() {
-  try {
-    const systemcontrol = window.webapis?.systemcontrol;
-
-    return {
-      available: !!systemcontrol,
-      keys: systemcontrol ? Object.keys(systemcontrol) : [],
-      version:
-        typeof systemcontrol?.getVersion === "function"
-          ? systemcontrol.getVersion()
-          : null,
-      rebootAvailable:
-        typeof systemcontrol?.rebootDevice === "function"
-    };
-  } catch (err) {
-    return {
-      available: false,
-      error: err.message
-    };
-  }
 }
 
 

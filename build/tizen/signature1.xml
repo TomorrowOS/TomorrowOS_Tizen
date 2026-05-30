@@ -1,0 +1,120 @@
+<Signature xmlns="http://www.w3.org/2000/09/xmldsig#" Id="DistributorSignature">
+<SignedInfo>
+<CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"></CanonicalizationMethod>
+<SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha512"></SignatureMethod>
+<Reference URI="TomorrowOS%20Logo.png">
+<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
+<DigestValue>MeEqTZewkxfPF/7Vt6Gq9zFCf17QqaGqJPQ2Hm3qR0ubvriFjq3YT0NTDTiNuczzMlIxg/cbai0E
+RhLxto4NyQ==</DigestValue>
+</Reference>
+<Reference URI="author-signature.xml">
+<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
+<DigestValue>viROzGwct993q9DUV4SbA+54bGhabovMUjO0s0FReCdj12TYB+hGcTSwPEIfBbQyTXaWbV2/e5EW
+OMBjDdfE9A==</DigestValue>
+</Reference>
+<Reference URI="config.xml">
+<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
+<DigestValue>mQEXA/GhcBMTAQEbQlYXVkPRbMO5041Hgks32LlcMGta47ciVkuG8+kGKB7vlhZXVe0VKd7r5inP
+2+PIBboPlg==</DigestValue>
+</Reference>
+<Reference URI="index.html">
+<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
+<DigestValue>i+4W/1RbG1Mj9QFCvxpwFdjidGipUlLtFnjQ/4SQtVqojFv2hK66OsFW3n37TFaZ5Ve8cXRl3JVU
+k9FUMtfrTw==</DigestValue>
+</Reference>
+<Reference URI="main.js">
+<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
+<DigestValue>/2iEtVDOLNOWkdhEKWMvoPlTlRJhdtGeT3My2y7Rc5Si2vSndQ2iaL4W+kJF2pMWQZKVoA6olJst
+ehm0FbjoAw==</DigestValue>
+</Reference>
+<Reference URI="quiet-state-bind.js">
+<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
+<DigestValue>3tafBu+BIOn+6uC8RGGRrDPqECMxWf1rihYLCEuXSRjnMQ1X6HAxLxZqQ4/YBDwVi1c+8BPqbO9w
+6Uwgl+bHpg==</DigestValue>
+</Reference>
+<Reference URI="quiet-state-landscape.html">
+<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
+<DigestValue>/8pK7b33mgf+I3QWuDaKAlEigz2vpwcOJLhbXn86Q53IshvrbXftXmwW/GsP+o/z/Y+W91/FCKfM
+VHejmfBE9A==</DigestValue>
+</Reference>
+<Reference URI="quiet-state-portrait.html">
+<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
+<DigestValue>ldLAXEhMSY6kJhiAw7tKhIgG9lmrGMZlZdg8LKzzTfWe7urM/vWcsz6d5sUUFGbGd8tPcmM1JaPd
+DQfLT28B1Q==</DigestValue>
+</Reference>
+<Reference URI="style.css">
+<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
+<DigestValue>TXE47WTNoOxABmX83WUTRFPxuRHr8IDbFkDm1rI/WS/IbmZCudR0EVZoPemQRsLwCQBdNTG/nCIu
+nv5Fi7JL9Q==</DigestValue>
+</Reference>
+<Reference URI="#prop">
+<Transforms>
+<Transform Algorithm="http://www.w3.org/2006/12/xml-c14n11"></Transform>
+</Transforms>
+<DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
+<DigestValue>/r5npk2VVA46QFJnejgONBEh4BWtjrtu9x/IFeLksjWyGmB/cMWKSJWQl7aU3YRQRZ3AesG8gF7q
+GyvKX9Snig==</DigestValue>
+</Reference>
+</SignedInfo>
+<SignatureValue>
+abTwdwecbYoXawc+519R9vkI0YppLRpssWOlWz3D+ean+uHotyRnuk1uO/bsb6ScpXPGx0jVIy1E
+aDuQIiibT2mP8W5Nom5vwvstL6WKRKWzHiSkomXMpj7AStjcT1WBZrIoh+WhMuL2Fh+o2N14zt5j
+zO4cvfhpfIILwYzmbEo9KHEJpPQ9TOqOF0ulD4ckX/JOvyxKS1C1ENU5cHuPUKuPuF2d20WZVKYE
+Dw7L3OcodtD8o0TAskp4nIW5asdr+oTmXTttIdJ6IrjDUfwxVvTCK8tdPHH4BW72b+dmf9XbBdrv
+Oye1kWIWhGrUCt8RqbAiYns7/KRmcKZo0ugD4w==
+</SignatureValue>
+<KeyInfo>
+<X509Data>
+<X509Certificate>
+MIIFEzCCAvugAwIBAgIIIZv6is57uQowDQYJKoZIhvcNAQELBQAwgZAxCzAJBgNVBAYTAktSMRQw
+EgYDVQQIDAtTb3V0aCBLb3JlYTEOMAwGA1UEBwwFU3V3b24xJjAkBgNVBAoMHVNhbXN1bmcgRWxl
+Y3Ryb25pY3MgQ28uLCBMdGQuMQswCQYDVQQLDAJWRDEmMCQGA1UEAwwdVkQgREVWRUxPUEVSIFBh
+cnRuZXIgQ0EgQ2xhc3MwHhcNMjYwNTI3MDkwOTQwWhcNMjcwNTI3MDkwOTQwWjB0MREwDwYDVQQD
+DAhUaXplblNESzEJMAcGA1UECwwAMQkwBwYDVQQKDAAxCTAHBgNVBAcMADEJMAcGA1UECAwAMQkw
+BwYDVQQGEwAxKDAmBgkqhkiG9w0BCQEWGWphbWVzQGFtcGVkZGlnaXRhbC5jb20uYXUwggEiMA0G
+CSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQCIi6Vo88Xf6lzFUjJRjWp9pLaucbjq3BsmUBDHU53y
+m4I+OjMnqbZvUjJaZFfkAY5cCRB3V66gqUX2cMfZmhkwpxUyTxPPBxXVRaIrBu95nCt55TK8/dik
+0KsRLfgjlBWedUORxo0+Hn5ZdoK6xYfA5/EqFs4KUlCVGVwqfoTmGqCUCWRvFevIlIXh8elviLXj
+0E3BUV2BmACXujrTHgrWOTIrETPI8M5dX6+dizd8scQBM5aVRjRi0/QZvIhLUhsNJSQUKybznUTh
+V/r2Kkeg6HvJ92LZFVJ/xVnkt1+G4c1sMxiTMPxcoXf4iWm8jAqa/ejTsGsDHPgGXF9yjqlNAgMB
+AAGjgYswgYgwgYUGA1UdEQR+MHyGFFVSTjp0aXplbjpwYWNrYWdlaWQ9hiBVUk46dGl6ZW46ZGV2
+aWNlaWQ9TVRDTVIzRE1SU1hZR4YgVVJOOnRpemVuOmRldmljZWlkPVA3Q0k3S05TUkVQSzSGIFVS
+Tjp0aXplbjpkZXZpY2VpZD1IM0NETlRHSU5LTlY2MA0GCSqGSIb3DQEBCwUAA4ICAQChm9v6roTy
+JyH/F++gELp9rALz9+Vhy6AdtsHvWxcNpsLd2wjogGgdKG69daxAhLePwPw2kiQAZAZ2f8B69M+q
+FKY2Dm0Ofw6PmtWYpWBLEa++m/YFCrbqE5nKJ8+8lSiyFe0UXYWXF0fLgBXhWHUoAa/FwyzPvads
+OEarEy4VJtPkDLdQTIOYhukX8j4MlU9UgcZ0xDj97XNRvOepuDx4ex0Z8lZ6iQmYkCErQplgH5pl
+2wE/ApkOfBATqUUFyc8skHDvD52q8Kh4QmlbU1xvZHVLo18qIuN+lgC4WwtfficMZdBPTENzpr8T
+X9w6Pktbb36K8OSnyrXeXbt349VypGeUo0KC+64pU1WBdmVaqWzR8q8jam1iY4zzy/S6a8Wpdnyx
+UOJ5Pg11I4E0d+syABwbj5CU6I/h4/wylantyf7hTgyev/xmjWH+vXaDK0GG2gcovkY/TW2w3ut6
++7npz9+s/9ndmjkHgqzRXYNmPZ9YAV0OesgWplExLkzRB/57ew+o608ne9yrrEZ5kyARr/pycZiT
+ZKPUlbnzcPcLrED48PqMgkAif5kOo3JNvKspHHzJy3ZVCR1+qD4om1DOMIPRsiLgyumur4GbmGKf
+zpqSk4yvOLUfs7aFT5/z3tLjmBuUSjag1+UDe9sq7J2SLOuiUXNbY5PM742apC+h8Q==
+</X509Certificate>
+<X509Certificate>
+MIIEvzCCA6egAwIBAgIRAMc8FNWTI68w/vwJUxRGOXQwDQYJKoZIhvcNAQENBQAwgZIxCzAJBgNV
+BAYTAktSMRQwEgYDVQQIDAtTb3V0aCBLb3JlYTEOMAwGA1UEBwwFU3V3b24xJjAkBgNVBAoMHVNh
+bXN1bmcgRWxlY3Ryb25pY3MgQ28uLCBMdGQuMQswCQYDVQQLDAJWRDEoMCYGA1UEAwwfVkQgREVW
+RUxPUEVSIFBhcnRuZXIgUm9vdCBDbGFzczAeFw0yNTA2MTcxMDEzNDFaFw0yOTA2MTYyMTAwMDBa
+MIGQMQswCQYDVQQGEwJLUjEUMBIGA1UECAwLU291dGggS29yZWExDjAMBgNVBAcMBVN1d29uMSYw
+JAYDVQQKDB1TYW1zdW5nIEVsZWN0cm9uaWNzIENvLiwgTHRkLjELMAkGA1UECwwCVkQxJjAkBgNV
+BAMMHVZEIERFVkVMT1BFUiBQYXJ0bmVyIENBIENsYXNzMIICIjANBgkqhkiG9w0BAQEFAAOCAg8A
+MIICCgKCAgEAusw16DUWTzknkodlULMco7AtMxi7ZzKgPgCiTVL1eU6vY1UmygHIJ54DXxalXJF8
+wbgHXg8uwzoJpBvrbwJmdkO708t1gTzceDwDFnaMgmXhz2XKMVlb0nh2bmnuyDPGfB7DZCeVy+qi
+SXC6xyBPPdCgGhV9fdVRuwvK557l+y/9az1f+TjNDy4jQ31101Tka1SKIyDRB9fRITCKWL3dpqfc
+m2DV9g1WETsS29QrCSlsL4cn1swP7IqHBwFtmMnRn7SxhvrNxr5gNMWXaNKPQIQRlAg2tgubJ4GB
+G8fUA0aRxvHm/HtJD3P2KFejDq/IxXpv4U7swdncwmMtyiCwnI2SVpYBNaMoizWaB7cv+YiVcsrS
+ozE4gBYjqss+LjUGM9dg3+WcjwBUsYkXXFypZnvU5/QqWlebGCe7aahl2rTx3mCvw3g0MXWRNkvS
+4C4lj5I3usYCnMnArirjxPcUhwvoGddbkbtBfLAENihFRlALETyN8aUi5PEf0B94XTzKhKm2jlWD
+rAcffBY7t4jUO5ICP5fBD4NJ9w4YVGA2MazcF9fo96rQbWzadmu5e7x6qRPeLv8FKL2mQw1+ZGuy
+6G0wrdM/YYYAfj28G0B/E9yKu2tkkUduxetxfPaz+FSR95r7vJRM2Goe8/904VsKBxmsG5D/q7II
+290ptVhOL50CAwEAAaMQMA4wDAYDVR0TBAUwAwEB/zANBgkqhkiG9w0BAQ0FAAOCAQEAJfOFR/K3
+YoD+54fk/t1ZnuZh5YU0fQdA+cUYd/Kn8bk33jwOivcj/3+keW1oPXbvgHeb9KrdDFRGHJQbY335
+oyeJG/r/tsfioh0m3ecXNNULFX731CHLEJ4dlAc6nsU9+OCVfg38UBaob9zk2nUY10o2c5thjZ+p
+YMMgEQmOa/sOm5zWTT1bbMDs4ghjOpp/QKQs5G2vg3b3ZafNW9Y+1JbV46OazyRx3dutGGreQD+f
+Fy+TQU84f3y97DR/cuQxzYysLdas1sXmI0r8Lsng1WgftfZBVAPgO10z3Wan+FJBXq7TpeWuEcdk
+iWApHsnuP2CghLf/djdUzvwzN65Hew==
+</X509Certificate>
+</X509Data>
+</KeyInfo>
+<Object Id="prop"><SignatureProperties xmlns:dsp="http://www.w3.org/2009/xmldsig-properties"><SignatureProperty Id="profile" Target="#DistributorSignature"><dsp:Profile URI="http://www.w3.org/ns/widgets-digsig#profile"></dsp:Profile></SignatureProperty><SignatureProperty Id="role" Target="#DistributorSignature"><dsp:Role URI="http://www.w3.org/ns/widgets-digsig#role-distributor"></dsp:Role></SignatureProperty><SignatureProperty Id="identifier" Target="#DistributorSignature"><dsp:Identifier></dsp:Identifier></SignatureProperty></SignatureProperties></Object>
+</Signature>

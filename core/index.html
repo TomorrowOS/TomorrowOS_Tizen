@@ -3,36 +3,128 @@
   <head>
     <meta charset="utf-8" />
     <title>TomorrowOS Pairing Test</title>
-  <link rel='stylesheet' href="./style.css">     
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@200;300;400;500;600;700&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+    <link rel='stylesheet' href="./style.css">
   </head>
   <body>
 
- <!-- <div id="test1" style="color:#fff; background-color: rgba(50,40,30,0.5); position: absolute; top: 0;"></div>
-  <div id="demo" style="color:#fff; background-color: rgba(50,40,30,0.5); position: absolute; bottom: 0;">
-        Application launched Successfully... <br>
-  		Press Left to get System control version <br>
-	 	Press UP to reboot TV <br/> -->
+    <div class="ambient" id="introAmbient" style="display: none"></div>
 
+    <div class="intro-screen" id="introScreen" style="display: none">
+      <div class="hero-wrap">
+        <h1 class="hero-type" id="introHero">
+          <span class="letters" id="introHeroLetters"></span><span class="cursor"></span>
+        </h1>
+      </div>
 
+      <p class="tagline" id="introTagline">
+        The screens of <span class="em">tomorrow</span>.<br>
+        Open source, today.
+      </p>
 
+      <div class="orient-section" id="introOrientSection">
+        <div class="orient-label">Orientation</div>
+        <div class="orient-row">
+          <div class="orient-card" data-orient="landscape" tabindex="0">
+            <div class="orient-icon landscape"></div>
+            <div class="orient-info">
+              <div class="orient-name">Landscape</div>
+              <div class="orient-deg">0&deg;</div>
+            </div>
+          </div>
+          <div class="orient-card" data-orient="portrait-right" tabindex="0">
+            <div class="orient-icon portrait"></div>
+            <div class="orient-info">
+              <div class="orient-name">Portrait</div>
+              <div class="orient-deg">90&deg;</div>
+            </div>
+          </div>
+          <div class="orient-card" data-orient="portrait-left" tabindex="0">
+            <div class="orient-icon portrait"></div>
+            <div class="orient-info">
+              <div class="orient-name">Portrait</div>
+              <div class="orient-deg">270&deg;</div>
+            </div>
+          </div>
+        </div>
+      </div>
 
+      <div class="next-section" id="introNextSection">
+        <button class="next-btn" id="introNextBtn" tabindex="0">
+          Continue
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+        </button>
+      </div>
+    </div>
 
-    <div class="card" id="pairingArea">
+    <div class="card cms-setup" id="cmsSetupScreen" style="display: none" tabindex="-1">
+      <h1>CMS connection</h1>
+      <p class="cms-setup-hint">
+        Example: <span class="mono">http://192.168.1.10:3000/</span>
+      </p>
+      <p class="cms-setup-hint cms-setup-remote-hint">
+        <strong>USB keyboard:</strong> type the URL directly; use <strong>Connect</strong> (or focus it with <strong>↓</strong>) to save.
+        <strong>Remote:</strong> <strong>Enter</strong> / arrows open the on-screen keyboard (works alongside USB typing).
+        <strong>DONE</strong> (or Back) closes the keyboard. <strong>↓</strong> on the URL field moves to <strong>Connect</strong>.
+      </p>
+      <input
+        type="text"
+        id="cmsEndpointInput"
+        class="cms-endpoint-input"
+        name="tomorrowos-cms-endpoint"
+        autocomplete="off"
+        autocorrect="off"
+        autocapitalize="off"
+        spellcheck="false"
+        placeholder="http://host:port/"
+        readonly
+        tabindex="0"
+      />
+      <p id="cmsSetupError" class="cms-setup-error" tabindex="-1"></p>
+      <div id="cmsKeyboard" class="cms-keyboard" aria-label="On-screen keyboard"></div>
+      <div class="cms-setup-actions">
+        <button type="button" id="cmsEndpointSaveBtn" tabindex="0">Connect</button>
+      </div>
+    </div>
+
+    <div class="card" id="pairingArea" style="display: none">
       <!-- <img id="brandLogo" class="brand-logo" /> -->
       <h1 id="brandName">TomorrowOS</h1>
       <p id="brandTagline"></p>
 
       <div id="activationHeadline">Connect this screen</div>
       <div id="activationInstructions"></div>
-
-      <div id="code" class="code">------</div>
-      <div id="status" class="status">Connecting...</div>
-      <div id="deviceId"></div>
     </div>
 
-    <div class='contentPanel' id="contentPanel">
+    <div id="idleStateShell" class="idle-state-shell" style="display: none" aria-hidden="true">
+      <iframe
+        id="idleStateFrame"
+        class="idle-state-frame"
+        title="TomorrowOS idle screen"
+        tabindex="-1"
+      ></iframe>
+    </div>
+
+    <div class='contentPanel' id="contentPanel" style="display: none">
        <div class='DownloadStatus' id="DownloadStatus">Initial</div>
        <div id="contentArea" class='contentArea'></div>
+    </div>
+
+    <div
+      id="hiddenDeviceMenu"
+      class="hidden-device-menu"
+      style="display: none"
+      aria-hidden="true"
+    >
+      <div class="hidden-device-menu-panel" role="dialog" aria-labelledby="hiddenDeviceMenuTitle">
+        <h1 id="hiddenDeviceMenuTitle" class="hidden-device-menu-title">Device information</h1>
+        <div id="hiddenDeviceMenuList" class="hidden-device-menu-list"></div>
+        <p class="hidden-device-menu-hint">
+          Press <strong>Return</strong> on the remote to exit this menu.
+        </p>
+      </div>
     </div>
 
     <script type="text/javascript" src="$WEBAPIS/webapis/webapis.js"></script>

@@ -532,6 +532,40 @@ function isPortraitOrientation() {
   return orient === "portrait-right" || orient === "portrait-left";
 }
 
+/** Content coordinates: portrait swaps physical width/height. */
+function getLogicalDisplaySize() {
+  const physicalW = window.screen.width || 1920;
+  const physicalH = window.screen.height || 1080;
+  if (isPortraitOrientation()) {
+    return { width: physicalH, height: physicalW };
+  }
+  return { width: physicalW, height: physicalH };
+}
+
+function isLayoutViewportInflated() {
+  const { width: sw, height: sh } = getLogicalDisplaySize();
+  const dw = document.documentElement.clientWidth || 0;
+  const dh = document.documentElement.clientHeight || 0;
+  if (!dw || !dh) return false;
+  return dw > sw * 1.15 || dh > sh * 1.15;
+}
+
+function resetDocumentLayoutViewport() {
+  try {
+    window.scrollTo(0, 0);
+  } catch (_) {}
+  try {
+    document.documentElement.classList.remove("avplay-active");
+  } catch (_) {}
+  void document.documentElement.offsetHeight;
+}
+
+function invalidateIdleStateFramePriming() {
+  idleStatePrimed = false;
+  idleStateLoadedSrc = null;
+  idleStatePrimePromise = null;
+}
+
 function getIdleStatePage() {
   return isPortraitOrientation()
     ? "./quiet-state-portrait.html"
@@ -647,8 +681,15 @@ function showIdleScreen(options = {}) {
   }
 
   stopAvPlayIfActive();
+  resetDocumentLayoutViewport();
   if (pairingArea) pairingArea.style.display = "none";
-  if (contentPanel) contentPanel.style.display = "block";
+  if (contentPanel) contentPanel.style.display = "none";
+
+  const forceReload =
+    options.forceIdleReload === true || isLayoutViewportInflated();
+  if (forceReload) {
+    invalidateIdleStateFramePriming();
+  }
 
   return primeIdleStateFrame().then(() => {
     bindIdleStateFrame(options);
@@ -1252,8 +1293,7 @@ function applyOrientation() {
   const page = getIdleStatePage();
   const orientChanged = idleStateLoadedSrc && idleStateLoadedSrc !== page;
   if (orientChanged && idleStateShell?.style.display !== "none" && idleStateLastOptions) {
-    idleStatePrimed = false;
-    idleStatePrimePromise = null;
+    invalidateIdleStateFramePriming();
     idleStateShell.style.display = "none";
     idleStateShell.setAttribute("aria-hidden", "true");
     showIdleScreen(idleStateLastOptions);
@@ -1399,12 +1439,14 @@ const playerState = {
   /** Local file path of the video currently mounted (AVPlay or HTML). */
   activeVideoLocalPath: null,
   pendingVideoRemount: false,
-  /** Playlist removed from policy but still playing until clear / cache loss / reboot without sync. */
+  /** Resume hint only (re-pair/reboot); never continue a playlist removed from policy. */
   orphanedPlayback: null,
   /** Next image pre-mounted on the back layer (image->image and video->image handoff). */
   prefetchedImageItem: null,
   /** Tracks in-flight image prefetch to avoid decode at handoff. */
-  prefetchedImageTask: null
+  prefetchedImageTask: null,
+  /** Frozen item list for the current loop; hot-updates apply on next wrap to index 0. */
+  playlistLoopItems: null
 };
 
 /** Bumped on each applyPolicy so stale scheduler ticks are ignored. */
@@ -1752,6 +1794,7 @@ function resetPlaybackSession(options = {}) {
   playerState.contentLayerActive = 0;
   playerState.activeElement = null;
   playerState.backgroundCacheSession += 1;
+  clearPlaylistDownloadQueue();
 
   clearPolicySchedulerTimer();
   clearPlaybackTimers();
@@ -1933,6 +1976,8 @@ function consumeResumeState(activePlaylistKey) {
 
 const VIDEO_CACHE_STORAGE_KEY = "tomorrowos.videoCacheByUrl";
 const IMAGE_CACHE_STORAGE_KEY = "tomorrowos.imageCacheByUrl";
+const VIDEO_CACHE_DEDUP_STORAGE_KEY = "tomorrowos.videoCacheByDedup";
+const IMAGE_CACHE_DEDUP_STORAGE_KEY = "tomorrowos.imageCacheByDedup";
 const WIDGET_CACHE_STORAGE_KEY = "tomorrowos.widgetCacheBySource";
 const VIDEO_EXTENSIONS = [".mp4", ".webm", ".m4v", ".mov", ".mkv", ".avi", ".3gp"];
 const IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"];
@@ -1940,11 +1985,27 @@ const DEFAULT_WIDGET_ENTRY_FILE = "index.html";
 const mediaCache = {
   videosByUrl: loadCacheIndex(VIDEO_CACHE_STORAGE_KEY),
   imagesByUrl: loadCacheIndex(IMAGE_CACHE_STORAGE_KEY),
+  videosByDedup: loadCacheIndex(VIDEO_CACHE_DEDUP_STORAGE_KEY),
+  imagesByDedup: loadCacheIndex(IMAGE_CACHE_DEDUP_STORAGE_KEY),
   widgetsBySource: loadCacheIndex(WIDGET_CACHE_STORAGE_KEY)
 };
 const inFlightCacheByKey = {};
 const inFlightWidgetByKey = {};
 const activeDownloads = {};
+/** Serialize tizen.download.start — concurrent starts throw Invalid argument on Tizen. */
+let downloadStartChain = Promise.resolve();
+
+/** Ordered full-playlist download queue (publish order + active-playlist priority). */
+const playlistDownloadQueue = {
+  generation: 0,
+  workerRunning: false,
+  /** Active playback playlist — fully cached before background resumes. */
+  priorityKey: null,
+  /** Playlist keys waiting for full download in policy publish order. */
+  backgroundKeys: [],
+  /** @type {Record<string, { playlist: object, nextIndex: number, complete: boolean, itemsSignature: string }>} */
+  jobs: {}
+};
 
 
 function getDeviceSerialNumber() {
@@ -2639,6 +2700,9 @@ function clearVisibleContentLayers() {
   playerState.activeVideoLocalPath = null;
   playerState.prefetchedImageItem = null;
   playerState.prefetchedImageTask = null;
+  if (hasAvPlayStore()) {
+    avPlayDual.context = null;
+  }
 }
 
 function clearPrefetchedImage() {
@@ -2671,6 +2735,8 @@ function getImageDecodePool() {
 function decodeImageOffDom(localPath) {
   return new Promise((resolve, reject) => {
     const img = document.createElement("img");
+    img.style.cssText =
+      "display:block;width:1px;height:1px;max-width:1px;max-height:1px;object-fit:contain";
     const done = () => {
       try {
         getImageDecodePool().appendChild(img);
@@ -2748,8 +2814,8 @@ function tryConsumePrefetchedImage(url, index) {
   };
 }
 
-async function prefetchNextImageOnBackLayer(playlist, nextIndex) {
-  const items = getPlayableItems(playlist);
+async function prefetchNextImageOnBackLayer(playlist, nextIndex, options = {}) {
+  const items = options.loopItems || getPlayableItems(playlist);
   if (items.length <= 1) return;
 
   const safeIndex = ((nextIndex % items.length) + items.length) % items.length;
@@ -2824,8 +2890,10 @@ function stopPlayback() {
   stopActiveWidget();
   stopAvPlayIfActive();
   clearVisibleContentLayers();
+  resetDocumentLayoutViewport();
   playerState.activeVideoLocalPath = null;
   playerState.playlistPlaybackActive = false;
+  playerState.playlistLoopItems = null;
 }
 
 function toMinutes(hhmm) {
@@ -3000,6 +3068,218 @@ function getPlayableItems(playlist) {
     : [];
 }
 
+function resolveLatestActivePlaylist(fallbackPlaylist) {
+  if (playerState.activePlaylistKey && playerState.policy) {
+    return (
+      findPlaylistInPolicyByKey(playerState.policy, playerState.activePlaylistKey) ||
+      fallbackPlaylist
+    );
+  }
+  return fallbackPlaylist;
+}
+
+function clearPlaylistLoopSnapshot() {
+  playerState.playlistLoopItems = null;
+}
+
+/** Start a new loop at index 0; mid-loop advances keep the frozen snapshot. */
+function ensurePlaylistLoopSnapshot(latestPlaylist, startIndex) {
+  if (startIndex === 0) {
+    playerState.playlistLoopItems = getPlayableItems(latestPlaylist).slice();
+    return playerState.playlistLoopItems;
+  }
+  if (Array.isArray(playerState.playlistLoopItems) && playerState.playlistLoopItems.length) {
+    return playerState.playlistLoopItems;
+  }
+  playerState.playlistLoopItems = getPlayableItems(latestPlaylist).slice();
+  return playerState.playlistLoopItems;
+}
+
+function getCurrentLoopItems(latestPlaylist) {
+  if (Array.isArray(playerState.playlistLoopItems) && playerState.playlistLoopItems.length) {
+    return playerState.playlistLoopItems;
+  }
+  return getPlayableItems(latestPlaylist);
+}
+
+function getPlaylistItemUrl(item) {
+  if (typeof item === "string") return item.trim();
+  return typeof item?.url === "string" ? item.url.trim() : "";
+}
+
+function playlistItemsSignature(items) {
+  if (!Array.isArray(items)) return "";
+  return items
+    .map((item) => {
+      const url = getPlaylistItemUrl(item);
+      const type = item?.type || getContentType(url);
+      const dur = Number.isFinite(item?.durationMs) ? item.durationMs : "";
+      return `${type}\0${url}\0${dur}`;
+    })
+    .join("\n");
+}
+
+function hasPlaylistCompositionChanged(frozenItems, latestPlaylist) {
+  return playlistItemsSignature(frozenItems) !== playlistItemsSignature(
+    getPlayableItems(latestPlaylist)
+  );
+}
+
+function isActiveVideoPlayback() {
+  if (avPlayActive) return true;
+  return playerState.activeElement?.tagName === "VIDEO";
+}
+
+/** In-place single-video loop only when URL unchanged and video plane is still active. */
+function canUseSingleVideoInPlaceLoop(frozenItems, latestPlaylist) {
+  if (!isSingleVideoPlaylist(latestPlaylist)) return false;
+  if (!isActiveVideoPlayback()) return false;
+  const latest = getPlayableItems(latestPlaylist);
+  if (latest.length !== 1 || frozenItems.length !== 1) return false;
+  return getPlaylistItemUrl(frozenItems[0]) === getPlaylistItemUrl(latest[0]);
+}
+
+function isSameSingleImageLoop(frozenItems, latestItems) {
+  if (frozenItems.length !== 1 || latestItems.length !== 1) return false;
+  if (getContentType(getPlaylistItemUrl(frozenItems[0]), frozenItems[0]?.type) !== "image") {
+    return false;
+  }
+  return getPlaylistItemUrl(frozenItems[0]) === getPlaylistItemUrl(latestItems[0]);
+}
+
+async function advancePlaylistAfterItem(playlist, fromIndex) {
+  if (!playerState.playlistPlaybackActive) return;
+
+  const latestPlaylist = resolveLatestActivePlaylist(playlist);
+  const loopItems = getCurrentLoopItems(latestPlaylist);
+  if (!loopItems.length) {
+    await showBrandFallback();
+    return;
+  }
+
+  const atLastInLoop = fromIndex >= loopItems.length - 1;
+  const frozenBeforeRefresh = loopItems;
+  let nextIndex;
+
+  if (atLastInLoop) {
+    nextIndex = 0;
+    clearPrefetchedImage();
+    playerState.playlistLoopItems = getPlayableItems(latestPlaylist).slice();
+    console.log("[TomorrowOS] playlist loop complete — next loop uses latest items", {
+      itemCount: playerState.playlistLoopItems.length
+    });
+  } else {
+    nextIndex = fromIndex + 1;
+  }
+
+  if (!atLastInLoop) {
+    try {
+      await playPlaylistSequence(latestPlaylist, nextIndex, 0);
+    } catch (err) {
+      console.error("[TomorrowOS][video] playlist advance failed", {
+        playlistId: latestPlaylist?.id || "unnamed",
+        nextIndex,
+        avState: getAvPlayStateSafe(),
+        err: err?.message || String(err)
+      });
+      reportDeviceLog("error", "playlist advance failed", {
+        playlistId: latestPlaylist?.id || "unnamed",
+        nextIndex,
+        avState: getAvPlayStateSafe(),
+        err: err?.message || String(err)
+      }, "playback");
+      setDebug(`Playlist item failed: ${err.message}`);
+      await showBrandFallback();
+    }
+    return;
+  }
+
+  const latestLoopItems = playerState.playlistLoopItems || [];
+  if (!latestLoopItems.length) {
+    await showBrandFallback();
+    return;
+  }
+
+  const compositionChanged = hasPlaylistCompositionChanged(
+    frozenBeforeRefresh,
+    latestPlaylist
+  );
+
+  if (
+    !compositionChanged &&
+    canUseSingleVideoInPlaceLoop(frozenBeforeRefresh, latestPlaylist)
+  ) {
+    try {
+      const cache = await ensureContentCached(latestLoopItems[0], { silent: true });
+      const playPath = cache.localPath || playerState.activeVideoLocalPath;
+      if (playPath && (await replayVideoInPlace(playPath, 0))) {
+        playerState.activeVideoLocalPath = playPath;
+        const loopDurationMs =
+          playerState.currentItemDurationMs ||
+          getContentDurationMs(latestLoopItems[0], { type: "video" });
+        playerState.currentItemIndex = 0;
+        playerState.currentItemStartedAt = Date.now();
+        schedulePlaylistAdvance(latestPlaylist, 0, loopDurationMs, 0);
+        return;
+      }
+    } catch (err) {
+      console.warn("[TomorrowOS][video] in-place loop replay failed, remounting:", err);
+    }
+  }
+
+  if (!compositionChanged && isSameSingleImageLoop(frozenBeforeRefresh, latestLoopItems)) {
+    const durationMs = getContentDurationMs(latestLoopItems[0], { type: "image" });
+    playerState.currentItemIndex = 0;
+    playerState.currentItemStartedAt = Date.now();
+    playerState.currentItemDurationMs = durationMs;
+    schedulePlaylistAdvance(latestPlaylist, 0, durationMs, 0);
+    return;
+  }
+
+  try {
+    await playPlaylistSequence(latestPlaylist, 0, 0);
+  } catch (err) {
+    console.error("[TomorrowOS][video] playlist loop restart failed", {
+      playlistId: latestPlaylist?.id || "unnamed",
+      avState: getAvPlayStateSafe(),
+      compositionChanged,
+      err: err?.message || String(err)
+    });
+    reportDeviceLog("error", "playlist loop restart failed", {
+      playlistId: latestPlaylist?.id || "unnamed",
+      avState: getAvPlayStateSafe(),
+      compositionChanged,
+      err: err?.message || String(err)
+    }, "playback");
+    setDebug(`Playlist item failed: ${err.message}`);
+    await showBrandFallback();
+  }
+}
+
+function isHotUpdateForActivePlaylist(policy) {
+  if (!playerState.playlistPlaybackActive || !playerState.activePlaylistKey) {
+    return false;
+  }
+  const active = pickActiveScheduledPlaylist(policy);
+  return !!(active && active.key === playerState.activePlaylistKey);
+}
+
+function scheduleHotPlaylistItemPrefetch(playlist) {
+  if (!playlist || !playerState.policy || !playerState.activePlaylistKey) return;
+  const job = playlistDownloadQueue.jobs[playerState.activePlaylistKey];
+  if (job) {
+    const items = getPlayableItems(playlist);
+    const sig = playlistItemsSignature(items);
+    job.playlist = playlist;
+    if (job.itemsSignature !== sig) {
+      job.itemsSignature = sig;
+      job.nextIndex = 0;
+      job.complete = false;
+    }
+  }
+  setPlaylistDownloadPriority(playerState.activePlaylistKey);
+}
+
 function getPlaylistKey(playlist, index) {
   if (playlist?.id) return `id:${playlist.id}`;
   if (playlist?.name) return `name:${playlist.name}`;
@@ -3085,12 +3365,13 @@ function captureOrphanedPlaybackBeforePolicyUpdate(nextPolicy) {
     return;
   }
   const key = playerState.activePlaylistKey;
-  if (!findPlaylistInPolicyByKey(nextPolicy, key)) {
-    playerState.orphanedPlayback = {
-      playlist: playerState.activePlaylist,
-      key
-    };
+  if (findPlaylistInPolicyByKey(nextPolicy, key)) {
+    return;
   }
+
+  // Current playlist was unassigned — stop it and hand off to the next scheduled
+  // playlist in the updated policy (e.g. nested inner A removed → outer B plays).
+  playerState.orphanedPlayback = null;
 }
 
 function pickActivePlaylist(policy) {
@@ -3098,18 +3379,17 @@ function pickActivePlaylist(policy) {
 
   const fromPolicy = pickActiveScheduledPlaylist(policy);
   if (fromPolicy) {
-    if (
-      playerState.orphanedPlayback &&
-      fromPolicy.key !== playerState.orphanedPlayback.key
-    ) {
-      playerState.orphanedPlayback = null;
-    }
+    playerState.orphanedPlayback = null;
     return fromPolicy;
   }
 
   if (playerState.orphanedPlayback) {
     const orphan = playerState.orphanedPlayback;
-    if (resumePlayback || isPlaylistActive(orphan.playlist)) {
+    const stillInPolicy = findPlaylistInPolicyByKey(policy, orphan.key);
+    if (
+      stillInPolicy &&
+      (resumePlayback || isPlaylistActive(orphan.playlist, new Date()))
+    ) {
       return { playlist: orphan.playlist, key: orphan.key };
     }
     playerState.orphanedPlayback = null;
@@ -3170,9 +3450,12 @@ async function applyPolicy(policy, options = {}) {
   if (isResumePlaybackPending()) {
     primeResumePlaybackHints(policyForState);
   }
+  const hotUpdate = isHotUpdateForActivePlaylist(policy);
   playerState.policy = policyForState;
-  playerState.backgroundCacheSession += 1;
-  clearImageDecodeWarmCache();
+  if (!hotUpdate) {
+    playerState.backgroundCacheSession += 1;
+    clearImageDecodeWarmCache();
+  }
   if (shouldClearContentForPolicyChange(policyForState)) {
     stopAvPlayIfActive();
     clearVisibleContentLayers();
@@ -3180,19 +3463,22 @@ async function applyPolicy(policy, options = {}) {
   // Persist a snapshot so we can resume after an orientation-change reload
   // even if the CMS doesn't re-push the policy right away.
   persistPolicyCache(policyForState);
-  preCacheFirstPolicyContent(policyForState).catch((err) => {
-    setDebug(`Initial pre-cache failed: ${err.message}`);
+  rebuildPlaylistDownloadQueueOnPolicyApply(policyForState, {
+    hotUpdate,
+    deferWorker: true
   });
-  const result = await syncPolicyPlayback({ ...options, applyGen });
+  const result = await syncPolicyPlayback({ ...options, applyGen, hotUpdate });
   if (applyGen !== policyApplyGeneration) {
     return { status: "ignored", reason: "superseded", prior: result };
   }
+  schedulePlaylistDownloadWorker();
   scheduleNextPolicyTick(applyGen);
   return result;
 }
 
 async function clearContentPolicy() {
   playerState.backgroundCacheSession += 1;
+  clearPlaylistDownloadQueue();
   clearImageDecodeWarmCache();
   playerState.policy = null;
   playerState.activePlaylist = null;
@@ -3207,7 +3493,9 @@ async function clearContentPolicy() {
   clearInFlightWidgetMarkers();
   clearPolicyCache();
 
-  await showBrandFallback("Content cleared. Waiting for next policy.");
+  await showBrandFallback("Content cleared. Waiting for next policy.", {
+    forceIdleReload: true
+  });
 
   return {
     status: "cleared",
@@ -3240,14 +3528,6 @@ async function syncPolicyPlayback(options = {}) {
     active = pickStoredResumePlaylist(playerState.policy);
   }
   if (!active) {
-    if (playerState.orphanedPlayback && playerState.playlistPlaybackActive) {
-      return {
-        status: "playing",
-        playlistId: playerState.orphanedPlayback.playlist?.id || "orphan",
-        orphan: true
-      };
-    }
-
     const hasPlayable = !!pickFirstPlayablePlaylist(playerState.policy);
     const fallbackMessage =
       options.announceOnFallback && !hasPlayable
@@ -3266,6 +3546,7 @@ async function syncPolicyPlayback(options = {}) {
 
     playerState.activePlaylist = null;
     playerState.activePlaylistKey = null;
+    clearPlaylistDownloadPriority();
     return {
       status: "fallback",
       reason: "no_active_playlist",
@@ -3280,14 +3561,23 @@ async function syncPolicyPlayback(options = {}) {
     playerState.playlistPlaybackActive;
 
   if (isSamePlaylistRunning) {
-    // Hot-update assigned playlist snapshot/version without interrupting
-    // the currently playing item. Next advance will use latest playlist data.
+    // Hot-update: refresh policy data but keep the current loop snapshot so new
+    // assets join at the end on the next wrap — no mid-loop interrupt or black frame.
     playerState.activePlaylist = active.playlist;
+    setPlaylistDownloadPriority(active.key);
+    if (options.hotUpdate) {
+      scheduleHotPlaylistItemPrefetch(active.playlist);
+      console.log("[TomorrowOS] hot-update deferred until next loop", {
+        currentLoopItems: playerState.playlistLoopItems?.length ?? 0,
+        latestItems: getPlayableItems(active.playlist).length
+      });
+    }
     return {
       status: "playing",
       playlistId: active.playlist.id || "unnamed",
       itemCount: getPlayableItems(active.playlist).length,
-      updated: true
+      updated: true,
+      deferredUntilLoop: options.hotUpdate === true
     };
   }
 
@@ -3295,6 +3585,7 @@ async function syncPolicyPlayback(options = {}) {
     stopPlayback();
     playerState.activePlaylist = active.playlist;
     playerState.activePlaylistKey = active.key;
+    setPlaylistDownloadPriority(active.key);
     const resume = consumeResumeState(active.key);
     const startIndex = resume ? resume.itemIndex : 0;
     let initialSeekMs = resume ? resume.elapsedMs : 0;
@@ -3355,6 +3646,18 @@ async function teardownVideoPlaybackForRemount() {
 async function replayVideoInPlace(localPath, seekMs = 0) {
   if (!localPath || !playerState.playlistPlaybackActive) return false;
 
+  if (hasAvPlayStore() && avPlayDual.enabled) {
+    try {
+      const player = avPlayDual.players[avPlayDual.activeSlot];
+      if (seekMs > 0) player.seekTo(seekMs);
+      else player.seekTo(0);
+      player.play();
+      return true;
+    } catch (err) {
+      console.warn("[TomorrowOS][video] AVPlay dual in-place replay failed:", err);
+    }
+  }
+
   if (avPlayActive && hasAvPlayer()) {
     try {
       const state = webapis.avplay.getState();
@@ -3385,13 +3688,24 @@ async function replayVideoInPlace(localPath, seekMs = 0) {
 }
 
 function schedulePlaylistAdvance(playlist, fromIndex, durationMs, initialSeekMs = 0) {
-  const items = getPlayableItems(playlist);
-  const safeIndex = ((fromIndex % items.length) + items.length) % items.length;
-  const currentItem = items[safeIndex];
-  const nextItem = items[(safeIndex + 1) % items.length];
+  const latestPlaylist = resolveLatestActivePlaylist(playlist);
+  const loopItems = getCurrentLoopItems(latestPlaylist);
+  if (!loopItems.length) return;
+
+  const safeIndex = ((fromIndex % loopItems.length) + loopItems.length) % loopItems.length;
+  const currentItem = loopItems[safeIndex];
+  const atLastInLoop = safeIndex >= loopItems.length - 1;
+  const nextItem = atLastInLoop
+    ? getPlayableItems(latestPlaylist)[0] || loopItems[0]
+    : loopItems[safeIndex + 1];
   const currentType = getContentType(currentItem?.url, currentItem?.type);
   const nextType = getContentType(nextItem?.url, nextItem?.type);
   const isVideoToVideo = currentType === "video" && nextType === "video";
+  if (currentType === "video" && hasAvPlayStore()) {
+    // Dual AVPlay advances on onstreamcompleted (all handoffs, not only video→video).
+    clearPlaybackTimers();
+    return;
+  }
   const advanceLeadMs = isVideoToVideo ? VIDEO_TO_VIDEO_LEAD_MS : 0;
   const remainingMs = Math.max(1000, durationMs - (initialSeekMs || 0) - advanceLeadMs);
   clearPlaybackTimers();
@@ -3401,63 +3715,7 @@ function schedulePlaylistAdvance(playlist, fromIndex, durationMs, initialSeekMs 
     if (invoked) return;
     invoked = true;
     clearPlaybackTimers();
-    void (async () => {
-      if (!playerState.playlistPlaybackActive) return;
-      const latestPlaylist =
-        playerState.activePlaylistKey && playerState.policy
-          ? (findPlaylistInPolicyByKey(playerState.policy, playerState.activePlaylistKey) || playlist)
-          : playlist;
-
-      if (isSingleVideoPlaylist(latestPlaylist)) {
-        const path = playerState.activeVideoLocalPath;
-        if (path && (await replayVideoInPlace(path, 0))) {
-          const items = getPlayableItems(latestPlaylist);
-          const item = items[0];
-          const loopDurationMs =
-            playerState.currentItemDurationMs || getContentDurationMs(item, { type: "video" });
-          playerState.currentItemIndex = 0;
-          playerState.currentItemStartedAt = Date.now();
-          schedulePlaylistAdvance(latestPlaylist, 0, loopDurationMs, 0);
-          return;
-        }
-        console.error("[TomorrowOS][video] single-video replay failed", {
-          playlistId: latestPlaylist?.id || "unnamed",
-          index: fromIndex,
-          localPath: path || null,
-          avState: getAvPlayStateSafe(),
-          activeElementTag: playerState.activeElement?.tagName || null
-        });
-        reportDeviceLog("error", "single-video replay failed", {
-          playlistId: latestPlaylist?.id || "unnamed",
-          index: fromIndex,
-          localPath: path || null,
-          avState: getAvPlayStateSafe(),
-          activeElementTag: playerState.activeElement?.tagName || null
-        }, "playback");
-        setDebug("Playlist item failed: in-place video replay failed");
-        await showBrandFallback();
-        return;
-      }
-
-      try {
-        await playPlaylistSequence(latestPlaylist, fromIndex + 1, 0);
-      } catch (err) {
-        console.error("[TomorrowOS][video] playlist advance failed", {
-          playlistId: latestPlaylist?.id || "unnamed",
-          nextIndex: fromIndex + 1,
-          avState: getAvPlayStateSafe(),
-          err: err?.message || String(err)
-        });
-        reportDeviceLog("error", "playlist advance failed", {
-          playlistId: latestPlaylist?.id || "unnamed",
-          nextIndex: fromIndex + 1,
-          avState: getAvPlayStateSafe(),
-          err: err?.message || String(err)
-        }, "playback");
-        setDebug(`Playlist item failed: ${err.message}`);
-        await showBrandFallback();
-      }
-    })();
+    void advancePlaylistAfterItem(playlist, fromIndex);
   };
 
   playerState.contentTimer = setTimeout(invokeAdvance, remainingMs);
@@ -3465,41 +3723,41 @@ function schedulePlaylistAdvance(playlist, fromIndex, durationMs, initialSeekMs 
 
 async function playPlaylistSequence(playlist, startIndex, initialSeekMs = 0) {
   playerState.playlistPlaybackActive = true;
-  ensureActivePlaylistContext(playlist);
+  const latestPlaylist = resolveLatestActivePlaylist(playlist);
+  ensureActivePlaylistContext(latestPlaylist);
 
   try {
-    const items = getPlayableItems(playlist);
-    if (items.length === 0) {
+    const loopItems = ensurePlaylistLoopSnapshot(latestPlaylist, startIndex);
+    if (loopItems.length === 0) {
       await showBrandFallback();
       return;
     }
 
-    const safeIndex = ((startIndex % items.length) + items.length) % items.length;
-    const item = items[safeIndex];
+    const safeIndex = ((startIndex % loopItems.length) + loopItems.length) % loopItems.length;
+    const item = loopItems[safeIndex];
 
-    const nextIndex = (safeIndex + 1) % items.length;
-    const nextItem = items[nextIndex];
+    const atLastInLoop = safeIndex >= loopItems.length - 1;
+    let nextItem;
+    if (!atLastInLoop) {
+      nextItem = loopItems[safeIndex + 1];
+    } else {
+      const nextLoopItems = getPlayableItems(latestPlaylist);
+      nextItem = nextLoopItems.length ? nextLoopItems[0] : loopItems[0];
+    }
     const nextUrl = typeof nextItem === "string" ? nextItem : nextItem?.url;
     const nextType = nextUrl ? getContentType(String(nextUrl).trim(), nextItem?.type) : null;
-    if (items.length > 1) {
-      ensureContentCached(items[nextIndex], { silent: true }).catch(() => {});
-    }
-
-    const singleImage = isSingleImagePlaylist(playlist);
-    const singleVideo = isSingleVideoPlaylist(playlist);
 
     if (safeIndex === 0 && !initialSeekMs) {
-      startBackgroundCacheForRemainingItems(playlist, 1);
-      startPlaylistImageDecodeWarmup(playlist);
+      startPlaylistImageDecodeWarmup(latestPlaylist);
     }
 
     const playback = await showContent(item, {
-      playlistId: playlist.id || "unnamed",
+      playlistId: latestPlaylist.id || "unnamed",
       index: safeIndex,
-      total: items.length,
+      total: loopItems.length,
       initialSeekMs: initialSeekMs || 0,
-      playlist,
-      nextIndex,
+      playlist: latestPlaylist,
+      nextIndex: atLastInLoop ? 0 : safeIndex + 1,
       nextType
     });
 
@@ -3508,22 +3766,17 @@ async function playPlaylistSequence(playlist, startIndex, initialSeekMs = 0) {
     playerState.currentItemStartedAt = Date.now() - (initialSeekMs || 0);
     playerState.currentItemDurationMs = durationMs;
 
-    if (items.length > 1 && nextType === "image") {
-      void prefetchNextImageOnBackLayer(playlist, nextIndex);
+    if (loopItems.length > 1 && nextType === "image") {
+      if (atLastInLoop) {
+        void prefetchNextImageOnBackLayer(latestPlaylist, 0);
+      } else {
+        void prefetchNextImageOnBackLayer(latestPlaylist, safeIndex + 1, {
+          loopItems
+        });
+      }
     }
 
-    if (singleImage) {
-      console.log("[TomorrowOS] single-image playlist ??seamless hold (no remount loop)");
-      return;
-    }
-
-    if (singleVideo) {
-      console.log("[TomorrowOS] single-video playlist ??in-place replay loop (no AVPlay remount)");
-      schedulePlaylistAdvance(playlist, safeIndex, durationMs, initialSeekMs || 0);
-      return;
-    }
-
-    schedulePlaylistAdvance(playlist, safeIndex, durationMs, initialSeekMs || 0);
+    schedulePlaylistAdvance(latestPlaylist, safeIndex, durationMs, initialSeekMs || 0);
   } catch (err) {
     console.error("[TomorrowOS][video] playPlaylistSequence failed", {
       playlistId: playlist?.id || "unnamed",
@@ -3691,6 +3944,57 @@ function swapContentLayers(options = {}) {
   playerState.contentLayerActive = backIdx;
 }
 
+function loadImageElementForDisplay(src) {
+  return new Promise((resolve, reject) => {
+    const img = document.createElement("img");
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Image load failed"));
+    img.src = src;
+  });
+}
+
+function downscaleImageToDisplayCap(sourceImg, capW, capH) {
+  const nw = sourceImg.naturalWidth || 0;
+  const nh = sourceImg.naturalHeight || 0;
+  if (!nw || !nh || (nw <= capW && nh <= capH)) {
+    return null;
+  }
+
+  const scale = Math.min(capW / nw, capH / nh, 1);
+  const targetW = Math.max(1, Math.round(nw * scale));
+  const targetH = Math.max(1, Math.round(nh * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(sourceImg, 0, 0, targetW, targetH);
+
+  try {
+    return canvas.toDataURL("image/jpeg", 0.92);
+  } catch (_) {
+    try {
+      return canvas.toDataURL("image/png");
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+async function resolveDisplayImageUrl(url, warmedImg) {
+  const { width: capW, height: capH } = getLogicalDisplaySize();
+  try {
+    const source =
+      warmedImg && warmedImg.naturalWidth > 0
+        ? warmedImg
+        : await loadImageElementForDisplay(url);
+    const scaled = downscaleImageToDisplayCap(source, capW, capH);
+    return scaled || url;
+  } catch (_) {
+    return url;
+  }
+}
+
 function mountImageInLayer(layerEl, url, options = {}) {
   if (!layerEl) {
     return Promise.reject(new Error("Image layer element is not available"));
@@ -3699,15 +4003,25 @@ function mountImageInLayer(layerEl, url, options = {}) {
     stopAvPlayIfActive();
   }
 
-  const mountDecoded = () =>
+  const mountDecoded = (displayUrl) =>
     new Promise((resolve, reject) => {
       const img = document.createElement("img");
       img.style.width = "100%";
       img.style.height = "100%";
+      img.style.maxWidth = "100%";
+      img.style.maxHeight = "100%";
       img.style.objectFit = "cover";
       img.style.display = "block";
 
-      const finish = () => resolve(img);
+      const finish = () => {
+        const nw = img.naturalWidth || 0;
+        const nh = img.naturalHeight || 0;
+        if (nw > 0 && nh > 0) {
+          img.setAttribute("width", String(nw));
+          img.setAttribute("height", String(nh));
+        }
+        resolve(img);
+      };
       const onReady = () => {
         if (typeof img.decode === "function") {
           img.decode().then(finish).catch(finish);
@@ -3719,22 +4033,46 @@ function mountImageInLayer(layerEl, url, options = {}) {
       img.onload = onReady;
       img.onerror = () => reject(new Error("Image load failed"));
       layerEl.appendChild(img);
-      img.src = url;
+      img.src = displayUrl;
       if (img.complete && img.naturalWidth > 0) onReady();
     });
 
   return ensureImageDecoded(url)
-    .catch(() => {})
-    .then(() => mountDecoded());
+    .catch(() => null)
+    .then((warmed) => resolveDisplayImageUrl(url, warmed?.img || warmed))
+    .then((displayUrl) => mountDecoded(displayUrl));
 }
 
 // ============================================================
 // Tizen AVPlayer integration (only used in rotated orientations
 // where HTML <video> hardware plane can't be rotated by CSS).
 // AVPlayer has a dedicated setDisplayRotation API that rotates
-// the actual video pixels ??the canonical Tizen approach.
+// the actual video pixels — the canonical Tizen approach.
+//
+// Seamless video→video uses avplaystore dual players + setVideoStillMode
+// (same technique as SeamlessAVPlayTest): ping-pong on onstreamcompleted.
 // ============================================================
 let avPlayActive = false;
+let avPlayStreamAdvanceLock = false;
+
+const avPlayDual = {
+  enabled: false,
+  players: [null, null],
+  activeSlot: 0,
+  context: null
+};
+
+function hasAvPlayStore() {
+  try {
+    return (
+      typeof webapis !== "undefined" &&
+      webapis?.avplaystore != null &&
+      typeof webapis.avplaystore.getPlayer === "function"
+    );
+  } catch (_) {
+    return false;
+  }
+}
 
 function hasAvPlayer() {
   try {
@@ -3742,6 +4080,350 @@ function hasAvPlayer() {
   } catch (_) {
     return false;
   }
+}
+
+function ensureAvPlayDualPlayers() {
+  if (!hasAvPlayStore()) return;
+  if (!avPlayDual.players[0]) {
+    avPlayDual.players[0] = webapis.avplaystore.getPlayer();
+  }
+  if (!avPlayDual.players[1]) {
+    avPlayDual.players[1] = webapis.avplaystore.getPlayer();
+  }
+}
+
+function applyAvPlayDualDisplaySettings(player, orient) {
+  const screenW = window.screen.width || 1920;
+  const screenH = window.screen.height || 1080;
+  try {
+    player.setDisplayRect(0, 0, screenW, screenH);
+  } catch (_) {}
+  try {
+    if (orient === "portrait-left") {
+      player.setDisplayRotation("PLAYER_DISPLAY_ROTATION_90");
+    } else if (orient === "portrait-right") {
+      player.setDisplayRotation("PLAYER_DISPLAY_ROTATION_270");
+    } else {
+      player.setDisplayRotation("PLAYER_DISPLAY_ROTATION_0");
+    }
+  } catch (_) {}
+  try {
+    player.setDisplayMethod("PLAYER_DISPLAY_MODE_FULL_SCREEN");
+  } catch (_) {}
+}
+
+function stopAvPlayDualPlayers(options = {}) {
+  if (!hasAvPlayStore()) return;
+  ensureAvPlayDualPlayers();
+  for (let slot = 0; slot < 2; slot += 1) {
+    const player = avPlayDual.players[slot];
+    if (!player) continue;
+    try {
+      if (options.stillModeOnSlot === slot) {
+        player.setVideoStillMode("true");
+      } else {
+        try { player.setVideoStillMode("false"); } catch (_) {}
+      }
+    } catch (_) {}
+    try { player.stop(); } catch (_) {}
+  }
+  avPlayDual.enabled = false;
+  avPlayDual.context = null;
+  avPlayActive = false;
+}
+
+function makeAvPlayDualListener(slot) {
+  return {
+    onbufferingstart: () => {},
+    onbufferingprogress: () => {},
+    onbufferingcomplete: () => {},
+    oncurrentplaytime: () => {},
+    onstreamcompleted: () => {
+      console.log("[TomorrowOS][avplay-dual] stream completed slot", slot);
+      void handleAvPlayStreamCompleted(slot);
+    },
+    onevent: () => {},
+    onerror: (err) => {
+      console.error("[TomorrowOS][avplay-dual] listener onerror", {
+        slot,
+        err: err || "unknown"
+      });
+      reportDeviceLog("error", "AVPlay dual listener onerror", {
+        slot,
+        err: err || "unknown"
+      }, "avplay");
+      stopAvPlayDualPlayers();
+      releaseAvPlayVisual();
+      void showBrandFallback();
+    },
+    ondrmevent: () => {}
+  };
+}
+
+function prefetchSeamlessNextVideoItem(playlist, loopItems, currentIndex) {
+  if (!Array.isArray(loopItems) || loopItems.length <= 1) return;
+  const atLast = currentIndex >= loopItems.length - 1;
+  const nextItem = atLast ? loopItems[0] : loopItems[currentIndex + 1];
+  if (nextItem) {
+    ensureContentCached(nextItem, { silent: true }).catch(() => {});
+  }
+}
+
+async function seamlessSwitchAvPlayDual(targetSlot, url, contextPatch) {
+  const completedSlot = 1 - targetSlot;
+  const completedPlayer = avPlayDual.players[completedSlot];
+  const targetPlayer = avPlayDual.players[targetSlot];
+  const orient = getSavedOrientation();
+  const layerEl = contextPatch.layerEl || avPlayDual.context?.layerEl;
+
+  try { completedPlayer.setVideoStillMode("true"); } catch (_) {}
+  try { completedPlayer.stop(); } catch (_) {}
+
+  targetPlayer.open(url);
+  targetPlayer.setListener(makeAvPlayDualListener(targetSlot));
+  applyAvPlayDualDisplaySettings(targetPlayer, orient);
+
+  await new Promise((resolve, reject) => {
+    const onPrepared = () => {
+      try {
+        targetPlayer.setVideoStillMode("false");
+        targetPlayer.play();
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    };
+    if (typeof targetPlayer.prepareAsync === "function") {
+      targetPlayer.prepareAsync(onPrepared, (err) => {
+        reject(new Error("AVPlay dual prepare failed: " + (err || "unknown")));
+      });
+    } else {
+      try {
+        targetPlayer.prepare();
+        onPrepared();
+      } catch (err) {
+        reject(err);
+      }
+    }
+  });
+
+  avPlayDual.activeSlot = targetSlot;
+  avPlayDual.context = {
+    ...(avPlayDual.context || {}),
+    ...contextPatch
+  };
+  avPlayActive = true;
+  playerState.currentItemIndex = contextPatch.currentIndex;
+  playerState.activeVideoLocalPath = url;
+  playerState.currentItemStartedAt = Date.now();
+
+  const loopItems = getCurrentLoopItems(contextPatch.playlist);
+  const item = loopItems[contextPatch.currentIndex];
+  playerState.currentItemDurationMs = getContentDurationMs(item, { type: "video" });
+
+  if (layerEl) {
+    const marker = document.createElement("div");
+    marker.dataset.avplay = "1";
+    marker.style.width = "100%";
+    marker.style.height = "100%";
+    marker.style.background = "transparent";
+    playerState.activeElement = marker;
+  }
+
+  prefetchSeamlessNextVideoItem(
+    contextPatch.playlist,
+    loopItems,
+    contextPatch.currentIndex
+  );
+}
+
+async function handleAvPlayStreamCompleted(completedSlot) {
+  if (avPlayStreamAdvanceLock) return;
+  if (!playerState.playlistPlaybackActive || !avPlayDual.enabled || !avPlayDual.context) {
+    return;
+  }
+
+  avPlayStreamAdvanceLock = true;
+  try {
+    const ctx = avPlayDual.context;
+    const fromIndex = ctx.currentIndex;
+    const latestPlaylist = resolveLatestActivePlaylist(ctx.playlist);
+    const loopItems = getCurrentLoopItems(latestPlaylist);
+    if (!loopItems.length) {
+      stopAvPlayDualPlayers({ stillModeOnSlot: completedSlot });
+      await showBrandFallback();
+      return;
+    }
+
+    const atLastInLoop = fromIndex >= loopItems.length - 1;
+    const frozenBeforeRefresh = loopItems;
+
+    if (atLastInLoop) {
+      if (hasPlaylistCompositionChanged(frozenBeforeRefresh, latestPlaylist)) {
+        stopAvPlayDualPlayers({ stillModeOnSlot: completedSlot });
+        await advancePlaylistAfterItem(latestPlaylist, fromIndex);
+        return;
+      }
+      clearPrefetchedImage();
+      playerState.playlistLoopItems = getPlayableItems(latestPlaylist).slice();
+    }
+
+    const refreshedLoopItems = getCurrentLoopItems(latestPlaylist);
+    const nextIndex = atLastInLoop ? 0 : fromIndex + 1;
+    const nextItem = refreshedLoopItems[nextIndex];
+    if (!nextItem) {
+      stopAvPlayDualPlayers({ stillModeOnSlot: completedSlot });
+      await showBrandFallback();
+      return;
+    }
+
+    const nextType = getContentType(nextItem?.url, nextItem?.type);
+    if (nextType !== "video") {
+      stopAvPlayDualPlayers({ stillModeOnSlot: completedSlot });
+      await advancePlaylistAfterItem(latestPlaylist, fromIndex);
+      return;
+    }
+
+    if (
+      atLastInLoop &&
+      canUseSingleVideoInPlaceLoop(frozenBeforeRefresh, latestPlaylist)
+    ) {
+      const cache = await ensureContentCached(refreshedLoopItems[0], { silent: true });
+      if (!cache.localPath) {
+        throw new Error("Video cache path not available");
+      }
+      const targetSlot = 1 - completedSlot;
+      await seamlessSwitchAvPlayDual(targetSlot, cache.localPath, {
+        playlist: latestPlaylist,
+        currentIndex: 0,
+        layerEl: ctx.layerEl,
+        total: refreshedLoopItems.length
+      });
+      return;
+    }
+
+    const cache = await ensureContentCached(nextItem, { silent: true });
+    if (!cache.localPath) {
+      throw new Error("Video cache path not available");
+    }
+    const targetSlot = 1 - completedSlot;
+    await seamlessSwitchAvPlayDual(targetSlot, cache.localPath, {
+      playlist: latestPlaylist,
+      currentIndex: nextIndex,
+      layerEl: ctx.layerEl,
+      total: refreshedLoopItems.length
+    });
+  } catch (err) {
+    console.error("[TomorrowOS][avplay-dual] stream advance failed", {
+      err: err?.message || String(err)
+    });
+    reportDeviceLog("error", "AVPlay dual stream advance failed", {
+      err: err?.message || String(err)
+    }, "avplay");
+    stopAvPlayDualPlayers({ stillModeOnSlot: completedSlot });
+    setDebug(`Playlist item failed: ${err.message}`);
+    await showBrandFallback();
+  } finally {
+    avPlayStreamAdvanceLock = false;
+  }
+}
+
+async function mountAvPlayDualVideo(layerEl, url, orient, options = {}) {
+  ensureAvPlayDualPlayers();
+  const slot = 0;
+  avPlayDual.activeSlot = slot;
+  const player = avPlayDual.players[slot];
+  const otherPlayer = avPlayDual.players[1 - slot];
+
+  try { otherPlayer.setVideoStillMode("false"); } catch (_) {}
+  try { otherPlayer.stop(); } catch (_) {}
+
+  const seekMs = Math.max(0, Number(options.seekMs) || 0);
+
+  return new Promise((resolve, reject) => {
+    let resolved = false;
+    let marker = null;
+    let firstFrameTimer = null;
+
+    const resolveOnce = (val) => {
+      if (resolved) return;
+      resolved = true;
+      if (firstFrameTimer) {
+        clearTimeout(firstFrameTimer);
+        firstFrameTimer = null;
+      }
+      resolve(val);
+    };
+    const rejectOnce = (err) => {
+      if (resolved) return;
+      resolved = true;
+      if (firstFrameTimer) {
+        clearTimeout(firstFrameTimer);
+        firstFrameTimer = null;
+      }
+      reject(err);
+    };
+
+    const listener = {
+      ...makeAvPlayDualListener(slot),
+      oncurrentplaytime: () => {
+        resolveOnce(marker);
+      }
+    };
+
+    try {
+      ensureAvPlayObject();
+      setAvPlayShowing(true);
+      avPlayDual.enabled = true;
+
+      player.open(url);
+      player.setListener(listener);
+      applyAvPlayDualDisplaySettings(player, orient);
+
+      const onPrepared = () => {
+        try {
+          if (seekMs > 0) {
+            try { player.seekTo(seekMs); } catch (_) {}
+          }
+          player.setVideoStillMode("false");
+          player.play();
+          avPlayActive = true;
+          marker = document.createElement("div");
+          marker.dataset.avplay = "1";
+          marker.style.width = "100%";
+          marker.style.height = "100%";
+          marker.style.background = "transparent";
+          layerEl.appendChild(marker);
+          firstFrameTimer = setTimeout(() => {
+            console.warn("[TomorrowOS][avplay-dual] first frame timeout, proceeding");
+            resolveOnce(marker);
+          }, 400);
+        } catch (err) {
+          stopAvPlayDualPlayers();
+          releaseAvPlayVisual();
+          rejectOnce(err);
+        }
+      };
+
+      if (typeof player.prepareAsync === "function") {
+        player.prepareAsync(
+          onPrepared,
+          (err) => {
+            stopAvPlayDualPlayers();
+            releaseAvPlayVisual();
+            rejectOnce(new Error("AVPlay dual prepare failed: " + (err || "unknown")));
+          }
+        );
+      } else {
+        player.prepare();
+        onPrepared();
+      }
+    } catch (err) {
+      stopAvPlayDualPlayers();
+      releaseAvPlayVisual();
+      reject(err);
+    }
+  });
 }
 
 function getAvPlayStateSafe() {
@@ -3814,7 +4496,39 @@ function scheduleAvPlayStopClose() {
   });
 }
 
+function holdAvPlayStillFrameForHtmlHandoff() {
+  if (hasAvPlayStore() && avPlayDual.enabled) {
+    const player = avPlayDual.players[avPlayDual.activeSlot];
+    try { player?.setVideoStillMode("true"); } catch (_) {}
+    return;
+  }
+
+  if (hasAvPlayer()) {
+    try { webapis.avplay.setVideoStillMode("true"); } catch (_) {}
+  }
+}
+
+async function waitForHtmlHandoffPaint() {
+  await new Promise((resolve) => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(resolve);
+    });
+  });
+  await delayMs(160);
+}
+
+async function stopAvPlayAfterHtmlHandoff() {
+  holdAvPlayStillFrameForHtmlHandoff();
+  await waitForHtmlHandoffPaint();
+  stopAvPlayIfActive();
+}
+
 function stopAvPlayIfActive() {
+  if (hasAvPlayStore() && (avPlayDual.enabled || avPlayDual.players[0] || avPlayDual.players[1])) {
+    stopAvPlayDualPlayers();
+    releaseAvPlayVisual();
+    return;
+  }
   if (!avPlayActive) return;
   releaseAvPlayVisual();
   scheduleAvPlayStopClose();
@@ -3826,7 +4540,17 @@ function stopAvPlayIfActive() {
 // false every reload) to know whether cleanup is needed.
 function forceResetAvPlay(options = {}) {
   const preserveVisual = options.preserveVisual === true;
-  if (!hasAvPlayer()) return;
+  if (hasAvPlayStore()) {
+    stopAvPlayDualPlayers();
+  }
+  if (!hasAvPlayer()) {
+    avPlayActive = false;
+    if (!preserveVisual) {
+      hideAvPlayObject();
+      setAvPlayShowing(false);
+    }
+    return;
+  }
   try {
     let state = null;
     try { state = webapis.avplay.getState(); } catch (_) {}
@@ -4070,6 +4794,9 @@ function mountVideoInLayer(layerEl, url, options = {}) {
     return Promise.reject(new Error("Video layer element is not available"));
   }
   const orient = getSavedOrientation();
+  if (hasAvPlayStore()) {
+    return mountAvPlayDualVideo(layerEl, url, orient, options);
+  }
   if (hasAvPlayer()) {
     const attempt = Number(options?.avRetryAttempt) || 0;
     const avOptions = { ...options, isRemount: options.isRemount || playerState.pendingVideoRemount };
@@ -4207,12 +4934,16 @@ function mountIframeInLayer(layerEl, url, options = {}) {
   });
 }
 
-async function showBrandFallback(message = "") {
+async function showBrandFallback(message = "", options = {}) {
   const statusSub =
     message && String(message).trim()
       ? String(message).trim()
       : "Awaiting content";
-  await showIdleScreen({ variant: "fallback", statusSub });
+  await showIdleScreen({
+    variant: "fallback",
+    statusSub,
+    forceIdleReload: options.forceIdleReload === true
+  });
   return {
     status: "fallback",
     fallback: "brand"
@@ -4253,7 +4984,7 @@ async function showContent(content, context = {}) {
     if (prefetched) {
       playerState.activeElement = prefetched.element;
       swapContentLayers({ instant: true });
-      if (fromAvPlay) stopAvPlayIfActive();
+      if (fromAvPlay) await stopAvPlayAfterHtmlHandoff();
       return {
         type: "image",
         content_url: url,
@@ -4271,7 +5002,7 @@ async function showContent(content, context = {}) {
     if (prefetched) {
       playerState.activeElement = prefetched.element;
       swapContentLayers({ instant: true });
-      if (fromAvPlay) stopAvPlayIfActive();
+      if (fromAvPlay) await stopAvPlayAfterHtmlHandoff();
       return {
         type: "image",
         content_url: url,
@@ -4287,7 +5018,7 @@ async function showContent(content, context = {}) {
       stopAvPlay: !fromAvPlay
     });
     swapContentLayers({ instant: true });
-    if (fromAvPlay) stopAvPlayIfActive();
+    if (fromAvPlay) await stopAvPlayAfterHtmlHandoff();
     return {
       type: "image",
       content_url: url,
@@ -4309,7 +5040,9 @@ async function showContent(content, context = {}) {
       throw new Error("Video cache path not available");
     }
     setDebug(cache.hit ? "Video cache hit. Playing local cached video..." : "Video cached. Playing local video...");
-    const remountingVideo = avPlayActive || !!playerState.activeVideoLocalPath;
+    const remountingVideo =
+      !hasAvPlayStore() &&
+      (avPlayActive || !!playerState.activeVideoLocalPath);
     playerState.pendingVideoRemount = remountingVideo;
     try {
       playerState.activeElement = await mountVideoInLayer(
@@ -4325,6 +5058,16 @@ async function showContent(content, context = {}) {
       playerState.pendingVideoRemount = false;
     }
     playerState.activeVideoLocalPath = cache.localPath;
+    if (hasAvPlayStore() && context.playlist) {
+      avPlayDual.context = {
+        playlist: context.playlist,
+        currentIndex: context.index,
+        layerEl: backLayer,
+        total: context.total
+      };
+      const loopItems = getCurrentLoopItems(context.playlist);
+      prefetchSeamlessNextVideoItem(context.playlist, loopItems, context.index);
+    }
     swapContentLayers({ instant: true });
     return {
       type: "video",
@@ -4368,34 +5111,211 @@ async function showContent(content, context = {}) {
   };
 }
 
-async function preCacheFirstPolicyContent(policy) {
-  const playlists = Array.isArray(policy?.playlists) ? policy.playlists : [];
-  for (let i = 0; i < playlists.length; i += 1) {
-    const items = getPlayableItems(playlists[i]);
-    if (items.length === 0) continue;
-    await ensureContentCached(items[0], { silent: true });
+function clearPlaylistDownloadQueue() {
+  playlistDownloadQueue.generation += 1;
+  playlistDownloadQueue.workerRunning = false;
+  playlistDownloadQueue.priorityKey = null;
+  playlistDownloadQueue.backgroundKeys = [];
+  playlistDownloadQueue.jobs = {};
+}
+
+function setPlaylistDownloadPriority(playlistKey) {
+  const nextKey = playlistKey || null;
+  if (playlistDownloadQueue.priorityKey === nextKey) {
+    schedulePlaylistDownloadWorker();
     return;
+  }
+  playlistDownloadQueue.priorityKey = nextKey;
+  schedulePlaylistDownloadWorker();
+}
+
+function clearPlaylistDownloadPriority() {
+  if (!playlistDownloadQueue.priorityKey) return;
+  playlistDownloadQueue.priorityKey = null;
+  schedulePlaylistDownloadWorker();
+}
+
+function rebuildPlaylistDownloadQueueOnPolicyApply(policy, options = {}) {
+  const playlists = Array.isArray(policy?.playlists) ? policy.playlists : [];
+  const keysInPolicyOrder = [];
+
+  for (let i = 0; i < playlists.length; i += 1) {
+    const playlist = playlists[i];
+    const items = getPlayableItems(playlist);
+    if (!items.length) continue;
+
+    const key = getPlaylistKey(playlist, i);
+    keysInPolicyOrder.push(key);
+    const sig = playlistItemsSignature(items);
+    const existing = playlistDownloadQueue.jobs[key];
+
+    if (existing) {
+      existing.playlist = playlist;
+      if (existing.itemsSignature !== sig) {
+        existing.itemsSignature = sig;
+        existing.nextIndex = 0;
+        existing.complete = false;
+      }
+    } else {
+      playlistDownloadQueue.jobs[key] = {
+        playlist,
+        nextIndex: 0,
+        complete: false,
+        itemsSignature: sig
+      };
+    }
+  }
+
+  for (const key of Object.keys(playlistDownloadQueue.jobs)) {
+    if (!keysInPolicyOrder.includes(key)) {
+      delete playlistDownloadQueue.jobs[key];
+    }
+  }
+
+  const nextBackground = [];
+  for (let b = 0; b < playlistDownloadQueue.backgroundKeys.length; b += 1) {
+    const key = playlistDownloadQueue.backgroundKeys[b];
+    if (keysInPolicyOrder.includes(key) && !nextBackground.includes(key)) {
+      nextBackground.push(key);
+    }
+  }
+  for (let k = 0; k < keysInPolicyOrder.length; k += 1) {
+    const key = keysInPolicyOrder[k];
+    if (!nextBackground.includes(key)) {
+      nextBackground.push(key);
+    }
+  }
+  playlistDownloadQueue.backgroundKeys = nextBackground;
+
+  if (!options.hotUpdate) {
+    playlistDownloadQueue.generation += 1;
+  }
+
+  console.log("[TomorrowOS][cache-queue] policy playlists queued", {
+    backgroundKeys: playlistDownloadQueue.backgroundKeys,
+    priorityKey: playlistDownloadQueue.priorityKey,
+    jobCount: Object.keys(playlistDownloadQueue.jobs).length
+  });
+
+  if (!options.deferWorker) {
+    schedulePlaylistDownloadWorker();
   }
 }
 
-function startBackgroundCacheForRemainingItems(playlist, startIndex) {
-  const sessionId = playerState.backgroundCacheSession;
-  cachePlaylistSequentially(playlist, startIndex, sessionId).catch((err) => {
-    setDebug(`Background cache failed: ${err.message}`);
-  });
+function playlistDownloadJobHasRemaining(job) {
+  if (!job || job.complete) return false;
+  const items = getPlayableItems(job.playlist);
+  return job.nextIndex < items.length;
 }
 
-async function cachePlaylistSequentially(playlist, startIndex, sessionId) {
-  const items = getPlayableItems(playlist);
-  if (items.length <= 1) return;
+function markPlaylistDownloadJobComplete(key) {
+  const job = playlistDownloadQueue.jobs[key];
+  if (!job || job.complete) return;
+  job.complete = true;
+  const sessionId = playerState.backgroundCacheSession;
+  warmPlaylistImagesDecode(job.playlist, sessionId).catch(() => {});
+  console.log("[TomorrowOS][cache-queue] playlist download complete", { key });
+}
 
-  for (let i = Math.max(startIndex, 0); i < items.length; i += 1) {
-    if (sessionId !== playerState.backgroundCacheSession) return;
-    await ensureContentCached(items[i], { silent: true });
+function pickNextPlaylistDownloadJob() {
+  const q = playlistDownloadQueue;
+
+  if (q.priorityKey) {
+    const priorityJob = q.jobs[q.priorityKey];
+    if (playlistDownloadJobHasRemaining(priorityJob)) {
+      return { key: q.priorityKey, job: priorityJob };
+    }
+    if (priorityJob && !priorityJob.complete) {
+      markPlaylistDownloadJobComplete(q.priorityKey);
+    }
+  }
+
+  for (let i = 0; i < q.backgroundKeys.length; i += 1) {
+    const key = q.backgroundKeys[i];
+    if (
+      q.priorityKey === key &&
+      playlistDownloadJobHasRemaining(q.jobs[key])
+    ) {
+      continue;
+    }
+    const job = q.jobs[key];
+    if (playlistDownloadJobHasRemaining(job)) {
+      return { key, job };
+    }
+    if (job && !job.complete) {
+      markPlaylistDownloadJobComplete(key);
+    }
+  }
+
+  return null;
+}
+
+function schedulePlaylistDownloadWorker() {
+  void runPlaylistDownloadWorker();
+}
+
+async function runPlaylistDownloadWorker() {
+  if (playlistDownloadQueue.workerRunning) return;
+  playlistDownloadQueue.workerRunning = true;
+  const gen = playlistDownloadQueue.generation;
+
+  try {
+    while (gen === playlistDownloadQueue.generation) {
+      const picked = pickNextPlaylistDownloadJob();
+      if (!picked) break;
+
+      const { key, job } = picked;
+      const items = getPlayableItems(job.playlist);
+      if (job.nextIndex >= items.length) {
+        markPlaylistDownloadJobComplete(key);
+        continue;
+      }
+
+      const item = items[job.nextIndex];
+      const rawUrl = typeof item === "string" ? item : item?.url;
+      const url = typeof rawUrl === "string" ? rawUrl.trim() : "";
+      const type = url ? getContentType(url, item?.type) : null;
+
+      if (type !== "image" && type !== "video") {
+        job.nextIndex += 1;
+        if (job.nextIndex >= items.length) {
+          markPlaylistDownloadJobComplete(key);
+        }
+        continue;
+      }
+
+      try {
+        await ensureContentCached(item, { silent: true });
+        job.nextIndex += 1;
+        if (job.nextIndex >= items.length) {
+          markPlaylistDownloadJobComplete(key);
+        }
+      } catch (err) {
+        console.warn("[TomorrowOS][cache-queue] item download failed", {
+          playlistKey: key,
+          index: job.nextIndex,
+          err: err?.message || String(err)
+        });
+        job.nextIndex += 1;
+        if (job.nextIndex >= items.length) {
+          markPlaylistDownloadJobComplete(key);
+        }
+      }
+    }
+  } finally {
+    playlistDownloadQueue.workerRunning = false;
+    if (
+      gen === playlistDownloadQueue.generation &&
+      pickNextPlaylistDownloadJob()
+    ) {
+      schedulePlaylistDownloadWorker();
+    }
   }
 }
 
 function getCacheRequestKey(type, url) {
+  const dedupKeys = getMediaDedupKeys(url);
+  if (dedupKeys.length > 0) return `${type}:${dedupKeys[0]}`;
   return `${type}:${url}`;
 }
 
@@ -4540,10 +5460,64 @@ function getCacheBucket(type) {
   throw new Error(`Unsupported cache type: ${type}`);
 }
 
+function getDedupCacheBucket(type) {
+  if (type === "video") {
+    return {
+      map: mediaCache.videosByDedup,
+      key: VIDEO_CACHE_DEDUP_STORAGE_KEY
+    };
+  }
+
+  if (type === "image") {
+    return {
+      map: mediaCache.imagesByDedup,
+      key: IMAGE_CACHE_DEDUP_STORAGE_KEY
+    };
+  }
+
+  throw new Error(`Unsupported cache type: ${type}`);
+}
+
+/** Keys for matching prior downloads (content hash prefix and/or logical filename). */
+function getMediaDedupKeys(url) {
+  const base = getLowerPathFromUrl(url).split("/").pop() || "";
+  if (!base) return [];
+
+  const keys = [];
+  const hashPrefix = base.match(/^([0-9a-f]{16})-/i);
+  if (hashPrefix) keys.push(`h:${hashPrefix[1].toLowerCase()}`);
+
+  const logicalName = base
+    .replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i, "")
+    .replace(/^[0-9a-f]{16}-/i, "");
+  if (logicalName) keys.push(`n:${logicalName.toLowerCase()}`);
+
+  return keys;
+}
+
+function findCachedPathByDedupKeys(type, url) {
+  const dedupBucket = getDedupCacheBucket(type);
+  const keys = getMediaDedupKeys(url);
+  for (let i = 0; i < keys.length; i += 1) {
+    const hit = dedupBucket.map[keys[i]];
+    if (hit) return hit;
+  }
+  return null;
+}
+
 function rememberMediaCache(type, url, localPath) {
   const bucket = getCacheBucket(type);
   bucket.map[url] = localPath;
   persistCacheIndex(bucket.key, bucket.map);
+
+  const dedupBucket = getDedupCacheBucket(type);
+  const dedupKeys = getMediaDedupKeys(url);
+  for (let i = 0; i < dedupKeys.length; i += 1) {
+    dedupBucket.map[dedupKeys[i]] = localPath;
+  }
+  if (dedupKeys.length > 0) {
+    persistCacheIndex(dedupBucket.key, dedupBucket.map);
+  }
 }
 
 function dropMediaCache(type, url) {
@@ -4569,13 +5543,17 @@ function isLocalPathAvailable(path) {
 
 async function getCachedMediaPath(type, url) {
   const bucket = getCacheBucket(type);
-  const localPath = bucket.map[url];
+  let localPath = bucket.map[url] || findCachedPathByDedupKeys(type, url);
   if (!localPath) return null;
 
   const available = await isLocalPathAvailable(localPath);
   if (!available) {
     dropMediaCache(type, url);
     return null;
+  }
+
+  if (!bucket.map[url]) {
+    rememberMediaCache(type, url, localPath);
   }
 
   return localPath;
@@ -4600,8 +5578,37 @@ function getFileExtensionFromUrl(url, fallbackExt) {
   return ext;
 }
 
+function resolveContentDownloadUrl(url) {
+  const trimmed = String(url || "").trim();
+  if (!trimmed) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^wss?:\/\//i.test(trimmed)) {
+    return trimmed.replace(/^wss:/i, "https:").replace(/^ws:/i, "http:");
+  }
+  if (!httpEndpoint) return trimmed;
+  try {
+    return new URL(trimmed, `${httpEndpoint}/`).href;
+  } catch (_) {
+    return trimmed;
+  }
+}
+
+function enqueueSerializedDownload(task) {
+  const run = downloadStartChain.then(task, task);
+  downloadStartChain = run.catch(() => {});
+  return run;
+}
 
 async function downloadToCache(url, fileName) {
+  const downloadUrl = resolveContentDownloadUrl(url);
+  if (!downloadUrl || !/^https?:\/\//i.test(downloadUrl)) {
+    throw new Error(`download URL is not absolute: ${String(url || "").slice(0, 160)}`);
+  }
+
+  return enqueueSerializedDownload(() => downloadToCacheNow(downloadUrl, fileName, url));
+}
+
+async function downloadToCacheNow(downloadUrl, fileName, sourceUrl = downloadUrl) {
   await storageReady;
 
   return new Promise((resolve, reject) => {
@@ -4617,7 +5624,7 @@ async function downloadToCache(url, fileName) {
       setDebug("Creating download request...");
 
       const request = new tizen.DownloadRequest(
-        url,
+        downloadUrl,
         destination,
         fileName
       );
@@ -4658,6 +5665,12 @@ async function downloadToCache(url, fileName) {
       setDebug(`Download started: ${downloadId}`);
 
     } catch (err) {
+      console.error("[TomorrowOS][download] setup failed", {
+        sourceUrl: String(sourceUrl || "").slice(-160),
+        downloadUrl: String(downloadUrl || "").slice(-160),
+        fileName,
+        err: err?.message || String(err)
+      });
       setDebug(`Download setup failed: ${err.message}`);
       reject(new Error(`downloadToCache setup failed: ${err.message}`));
     }
@@ -4679,6 +5692,7 @@ function cancelActiveDownloads() {
       delete activeDownloads[idText];
     }
   }
+  downloadStartChain = Promise.resolve();
 }
 
 function sanitizeFileName(baseName, fallback) {

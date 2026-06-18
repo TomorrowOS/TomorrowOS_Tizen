@@ -10,6 +10,7 @@
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
+    width: 100%;
     height: 100%;
     overflow: hidden;
     background: #050505;
@@ -71,18 +72,18 @@
   .stage {
     position: relative;
     z-index: 10;
-    width: 100vw;
-    height: 100vh;
+    width: 100%;
+    height: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding: 8vh 8vw;
+    padding: 8% 8%;
     text-align: center;
   }
 
   .hero {
-    max-width: 80vw;
+    max-width: 80%;
     animation: heroIn 2.5s var(--ease);
   }
   @keyframes heroIn {

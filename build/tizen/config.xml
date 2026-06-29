@@ -18,7 +18,7 @@
     <tizen:metadata key="http://tizen.org/metadata/app_ui_type/base_screen_resolution"
                     value="extensive"/>
 
-    <name>tomorrowosmvp</name>
+    <name>TomorrowOS</name>
 
     <tizen:profile name="tv-samsung"/>
 

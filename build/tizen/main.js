@@ -1446,11 +1446,15 @@ const playerState = {
   /** Tracks in-flight image prefetch to avoid decode at handoff. */
   prefetchedImageTask: null,
   /** Frozen item list for the current loop; hot-updates apply on next wrap to index 0. */
-  playlistLoopItems: null
+  playlistLoopItems: null,
+  /** In-memory resume points for playlists interrupted by scheduled takeovers. */
+  playlistHandoffResume: {}
 };
 
 /** Bumped on each applyPolicy so stale scheduler ticks are ignored. */
 let policyApplyGeneration = 0;
+/** Prevent overlapping playlist handoffs from scheduler/policy races. */
+let playlistSwitchInFlight = false;
 
 /** Serializes re-pair cache hydration (pairing.verified vs setPolicy race). */
 let repairRehydratePromise = null;
@@ -1790,6 +1794,7 @@ function resetPlaybackSession(options = {}) {
   playerState.activePlaylistKey = null;
   playerState.playlistPlaybackActive = false;
   playerState.orphanedPlayback = null;
+  playerState.playlistHandoffResume = {};
   playerState.contentLayersReady = false;
   playerState.contentLayerActive = 0;
   playerState.activeElement = null;
@@ -1974,6 +1979,67 @@ function consumeResumeState(activePlaylistKey) {
   }
 }
 
+function savePlaylistHandoffResume() {
+  const key = playerState.activePlaylistKey;
+  const playlist = playerState.activePlaylist;
+  if (!key || !playlist || !playerState.playlistPlaybackActive) return;
+
+  const loopItems = getCurrentLoopItems(playlist);
+  if (!loopItems.length) return;
+  const safeIndex = Math.max(
+    0,
+    Math.min(Number(playerState.currentItemIndex) || 0, loopItems.length - 1)
+  );
+  const item = loopItems[safeIndex];
+  const itemUrl = getPlaylistItemUrl(item);
+  if (!itemUrl) return;
+
+  playerState.playlistHandoffResume[key] = {
+    itemIndex: safeIndex,
+    itemUrl,
+    itemType: getContentType(itemUrl, item?.type),
+    savedAt: Date.now()
+  };
+
+  console.log("[TomorrowOS][handoff-resume] saved interrupted playlist", {
+    key,
+    itemIndex: safeIndex,
+    itemUrl: itemUrl.slice(-64)
+  });
+}
+
+function consumePlaylistHandoffResume(playlistKey, playlist) {
+  const state = playerState.playlistHandoffResume?.[playlistKey];
+  if (!state) return null;
+  delete playerState.playlistHandoffResume[playlistKey];
+
+  const items = getPlayableItems(playlist);
+  const idx = Number(state.itemIndex);
+  if (!Number.isFinite(idx) || idx < 0 || idx >= items.length) return null;
+
+  const item = items[idx];
+  const itemUrl = getPlaylistItemUrl(item);
+  const itemType = getContentType(itemUrl, item?.type);
+  if (itemUrl !== state.itemUrl || itemType !== state.itemType) {
+    console.log("[TomorrowOS][handoff-resume] discarded because item changed", {
+      playlistKey,
+      itemIndex: idx
+    });
+    return null;
+  }
+
+  console.log("[TomorrowOS][handoff-resume] consumed interrupted playlist", {
+    playlistKey,
+    itemIndex: idx,
+    restartFromBeginning: true
+  });
+
+  return {
+    itemIndex: idx,
+    elapsedMs: 0
+  };
+}
+
 const VIDEO_CACHE_STORAGE_KEY = "tomorrowos.videoCacheByUrl";
 const IMAGE_CACHE_STORAGE_KEY = "tomorrowos.imageCacheByUrl";
 const VIDEO_CACHE_DEDUP_STORAGE_KEY = "tomorrowos.videoCacheByDedup";
@@ -2059,15 +2125,14 @@ function getPlayerBootUptimeSec() {
 function buildDeviceHandshake() {
   const info = getDeviceInfo();
   const model = info.model || null;
-  const firmware = info.firmware || null;
   const serialNumber = info.serialNumber || getDeviceSerialNumber() || deviceId;
   const bootUptimeSec = getPlayerBootUptimeSec();
 
   return {
     platform: "tizen",
-    playerVersion: "0.3.5",
+    playerVersion: "1.0.0",
     deviceName: model || "Samsung Display",
-    system: firmware ? `Tizen (${firmware})` : "Tizen",
+    system: "Tizen",
     serialNumber,
     bootUptimeSec,
     bootedAt: new Date(Date.now() - bootUptimeSec * 1000).toISOString()
@@ -2469,7 +2534,7 @@ function getHiddenDeviceMenuRows() {
     else cmsConnection = "Disconnected";
   }
 
-  let playerVersion = "0.3.5";
+  let playerVersion = "1.0.0";
   try {
     playerVersion = buildDeviceHandshake().playerVersion || playerVersion;
   } catch (_) {}
@@ -3456,10 +3521,9 @@ async function applyPolicy(policy, options = {}) {
     playerState.backgroundCacheSession += 1;
     clearImageDecodeWarmCache();
   }
-  if (shouldClearContentForPolicyChange(policyForState)) {
-    stopAvPlayIfActive();
-    clearVisibleContentLayers();
-  }
+  // Do not clear the current frame here. `syncPolicyPlayback` owns the visual
+  // handoff so scheduled playlist changes can reuse the normal content
+  // transition paths instead of exposing the black background first.
   // Persist a snapshot so we can resume after an orientation-change reload
   // even if the CMS doesn't re-push the policy right away.
   persistPolicyCache(policyForState);
@@ -3485,6 +3549,7 @@ async function clearContentPolicy() {
   playerState.activePlaylistKey = null;
   playerState.playlistPlaybackActive = false;
   playerState.orphanedPlayback = null;
+  playerState.playlistHandoffResume = {};
 
   clearPolicySchedulerTimer();
   stopPlayback();
@@ -3515,6 +3580,28 @@ function clearInFlightWidgetMarkers() {
   for (let i = 0; i < keys.length; i += 1) {
     delete inFlightWidgetByKey[keys[i]];
   }
+}
+
+function stopPlaylistTimingForHandoff() {
+  clearPlaybackTimers();
+  stopActiveWidget();
+  playerState.prefetchedImageItem = null;
+  playerState.prefetchedImageTask = null;
+  playerState.pendingVideoRemount = false;
+}
+
+async function switchPlaylistWithContentHandoff(active, startIndex, initialSeekMs) {
+  savePlaylistHandoffResume();
+  stopPlaylistTimingForHandoff();
+  playerState.activePlaylist = active.playlist;
+  playerState.activePlaylistKey = active.key;
+  playerState.playlistPlaybackActive = true;
+  playerState.playlistLoopItems = getPlayableItems(active.playlist).slice();
+  setPlaylistDownloadPriority(active.key);
+
+  await playPlaylistSequence(active.playlist, startIndex, initialSeekMs, {
+    seamlessSwitch: true
+  });
 }
 
 async function syncPolicyPlayback(options = {}) {
@@ -3582,11 +3669,23 @@ async function syncPolicyPlayback(options = {}) {
   }
 
   if (!isSamePlaylistRunning) {
-    stopPlayback();
-    playerState.activePlaylist = active.playlist;
-    playerState.activePlaylistKey = active.key;
-    setPlaylistDownloadPriority(active.key);
-    const resume = consumeResumeState(active.key);
+    if (playlistSwitchInFlight) {
+      return {
+        status: "playing",
+        playlistId: playerState.activePlaylist?.id || active.playlist.id || "unnamed",
+        itemCount: getPlayableItems(active.playlist).length,
+        switching: true
+      };
+    }
+
+    playlistSwitchInFlight = true;
+    const canHandoff =
+      playerState.playlistPlaybackActive &&
+      playerState.activePlaylistKey !== null &&
+      playerState.activePlaylist !== null;
+    const resume =
+      consumeResumeState(active.key) ||
+      consumePlaylistHandoffResume(active.key, active.playlist);
     const startIndex = resume ? resume.itemIndex : 0;
     let initialSeekMs = resume ? resume.elapsedMs : 0;
     // AVPlayer on Samsung often freezes when seeking immediately after an
@@ -3603,7 +3702,19 @@ async function syncPolicyPlayback(options = {}) {
             : "(orient)"
       );
     }
-    await playPlaylistSequence(active.playlist, startIndex, initialSeekMs);
+    try {
+      if (canHandoff) {
+        await switchPlaylistWithContentHandoff(active, startIndex, initialSeekMs);
+      } else {
+        stopPlayback();
+        playerState.activePlaylist = active.playlist;
+        playerState.activePlaylistKey = active.key;
+        setPlaylistDownloadPriority(active.key);
+        await playPlaylistSequence(active.playlist, startIndex, initialSeekMs);
+      }
+    } finally {
+      playlistSwitchInFlight = false;
+    }
   }
 
   return {
@@ -3721,7 +3832,7 @@ function schedulePlaylistAdvance(playlist, fromIndex, durationMs, initialSeekMs 
   playerState.contentTimer = setTimeout(invokeAdvance, remainingMs);
 }
 
-async function playPlaylistSequence(playlist, startIndex, initialSeekMs = 0) {
+async function playPlaylistSequence(playlist, startIndex, initialSeekMs = 0, options = {}) {
   playerState.playlistPlaybackActive = true;
   const latestPlaylist = resolveLatestActivePlaylist(playlist);
   ensureActivePlaylistContext(latestPlaylist);
@@ -3758,7 +3869,8 @@ async function playPlaylistSequence(playlist, startIndex, initialSeekMs = 0) {
       initialSeekMs: initialSeekMs || 0,
       playlist: latestPlaylist,
       nextIndex: atLastInLoop ? 0 : safeIndex + 1,
-      nextType
+      nextType,
+      seamlessSwitch: options.seamlessSwitch === true
     });
 
     const durationMs = getContentDurationMs(item, playback);
@@ -4160,6 +4272,19 @@ function makeAvPlayDualListener(slot) {
   };
 }
 
+function makeAvPlayNoopListener() {
+  return {
+    onbufferingstart: () => {},
+    onbufferingprogress: () => {},
+    onbufferingcomplete: () => {},
+    oncurrentplaytime: () => {},
+    onstreamcompleted: () => {},
+    onevent: () => {},
+    onerror: () => {},
+    ondrmevent: () => {}
+  };
+}
+
 function prefetchSeamlessNextVideoItem(playlist, loopItems, currentIndex) {
   if (!Array.isArray(loopItems) || loopItems.length <= 1) return;
   const atLast = currentIndex >= loopItems.length - 1;
@@ -4330,13 +4455,20 @@ async function handleAvPlayStreamCompleted(completedSlot) {
 
 async function mountAvPlayDualVideo(layerEl, url, orient, options = {}) {
   ensureAvPlayDualPlayers();
-  const slot = 0;
-  avPlayDual.activeSlot = slot;
+  const seamlessSwitch = options.seamlessSwitch === true && avPlayDual.enabled;
+  const previousSlot = seamlessSwitch ? avPlayDual.activeSlot : 1;
+  const slot = seamlessSwitch ? (1 - previousSlot) : 0;
   const player = avPlayDual.players[slot];
-  const otherPlayer = avPlayDual.players[1 - slot];
+  const otherPlayer = avPlayDual.players[previousSlot];
 
-  try { otherPlayer.setVideoStillMode("false"); } catch (_) {}
-  try { otherPlayer.stop(); } catch (_) {}
+  if (seamlessSwitch) {
+    try { otherPlayer.setListener(makeAvPlayNoopListener()); } catch (_) {}
+    try { otherPlayer.setVideoStillMode("true"); } catch (_) {}
+  } else {
+    avPlayDual.activeSlot = slot;
+    try { otherPlayer.setVideoStillMode("false"); } catch (_) {}
+    try { otherPlayer.stop(); } catch (_) {}
+  }
 
   const seekMs = Math.max(0, Number(options.seekMs) || 0);
 
@@ -4364,9 +4496,17 @@ async function mountAvPlayDualVideo(layerEl, url, orient, options = {}) {
       reject(err);
     };
 
+    let stoppedPrevious = false;
+    const stopPreviousAfterTargetStarts = () => {
+      if (!seamlessSwitch || stoppedPrevious) return;
+      stoppedPrevious = true;
+      try { otherPlayer.stop(); } catch (_) {}
+    };
+
     const listener = {
       ...makeAvPlayDualListener(slot),
       oncurrentplaytime: () => {
+        stopPreviousAfterTargetStarts();
         resolveOnce(marker);
       }
     };
@@ -4387,6 +4527,7 @@ async function mountAvPlayDualVideo(layerEl, url, orient, options = {}) {
           }
           player.setVideoStillMode("false");
           player.play();
+          avPlayDual.activeSlot = slot;
           avPlayActive = true;
           marker = document.createElement("div");
           marker.dataset.avplay = "1";
@@ -4396,11 +4537,16 @@ async function mountAvPlayDualVideo(layerEl, url, orient, options = {}) {
           layerEl.appendChild(marker);
           firstFrameTimer = setTimeout(() => {
             console.warn("[TomorrowOS][avplay-dual] first frame timeout, proceeding");
+            stopPreviousAfterTargetStarts();
             resolveOnce(marker);
           }, 400);
         } catch (err) {
-          stopAvPlayDualPlayers();
-          releaseAvPlayVisual();
+          if (!seamlessSwitch) {
+            stopAvPlayDualPlayers();
+            releaseAvPlayVisual();
+          } else {
+            try { player.stop(); } catch (_) {}
+          }
           rejectOnce(err);
         }
       };
@@ -4409,8 +4555,12 @@ async function mountAvPlayDualVideo(layerEl, url, orient, options = {}) {
         player.prepareAsync(
           onPrepared,
           (err) => {
-            stopAvPlayDualPlayers();
-            releaseAvPlayVisual();
+            if (!seamlessSwitch) {
+              stopAvPlayDualPlayers();
+              releaseAvPlayVisual();
+            } else {
+              try { player.stop(); } catch (_) {}
+            }
             rejectOnce(new Error("AVPlay dual prepare failed: " + (err || "unknown")));
           }
         );
@@ -4419,8 +4569,12 @@ async function mountAvPlayDualVideo(layerEl, url, orient, options = {}) {
         onPrepared();
       }
     } catch (err) {
-      stopAvPlayDualPlayers();
-      releaseAvPlayVisual();
+      if (!seamlessSwitch) {
+        stopAvPlayDualPlayers();
+        releaseAvPlayVisual();
+      } else {
+        try { player.stop(); } catch (_) {}
+      }
       reject(err);
     }
   });
@@ -5051,7 +5205,8 @@ async function showContent(content, context = {}) {
         {
           seekMs: Number(context?.initialSeekMs) || 0,
           stopAvPlay: false,
-          isRemount: remountingVideo
+          isRemount: remountingVideo,
+          seamlessSwitch: context?.seamlessSwitch === true
         }
       );
     } finally {

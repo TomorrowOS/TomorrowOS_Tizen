@@ -564,7 +564,7 @@ html.orient-portrait-left .idle-state-shell {
     top:0;
     left:0;
     z-index: 999;
-    /* display: none; */
+    display: none;
 }
 
 .contentArea{

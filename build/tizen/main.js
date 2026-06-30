@@ -2307,6 +2307,27 @@ function connect() {
       }
     }
 
+    if (msg.type === "command" && msg.method === "device.captureScreen") {
+      try {
+        const screenshot = await captureDeviceScreenshot();
+        socket.send(JSON.stringify({
+          type: "command.result",
+          commandId: msg.commandId,
+          method: msg.method,
+          status: "success",
+          data: { screenshot }
+        }));
+      } catch (err) {
+        socket.send(JSON.stringify({
+          type: "command.result",
+          commandId: msg.commandId,
+          method: msg.method,
+          status: "failed",
+          error: err.message
+        }));
+      }
+    }
+
     //reboot Device
     if (msg.type === "command" && msg.method === "device.power.reboot") {
       try {
@@ -2667,6 +2688,9 @@ function getDeviceCapabilities() {
         },
         "device.content.clear": {
           supported: true
+        },
+        "device.captureScreen": {
+          supported: true
         }
       }
     };
@@ -2685,9 +2709,256 @@ function getDeviceCapabilities() {
       },
       "device.content.clear": {
         supported: false
+      },
+      "device.captureScreen": {
+        supported: true
       }
     }
   };
+}
+
+const SCREENSHOT_MAX_DIMENSION = 1280;
+const NATIVE_SCREENSHOT_DIR = "wgt-private-tmp";
+const NATIVE_SCREENSHOT_FILE = `${NATIVE_SCREENSHOT_DIR}/ScreenCapture.jpg`;
+
+function getScreenshotViewport() {
+  const width = Math.max(
+    1,
+    window.innerWidth || 0,
+    document.documentElement?.clientWidth || 0,
+    document.body?.clientWidth || 0
+  );
+  const height = Math.max(
+    1,
+    window.innerHeight || 0,
+    document.documentElement?.clientHeight || 0,
+    document.body?.clientHeight || 0
+  );
+  const scale = Math.min(1, SCREENSHOT_MAX_DIMENSION / Math.max(width, height));
+  return {
+    width,
+    height,
+    canvasWidth: Math.max(1, Math.round(width * scale)),
+    canvasHeight: Math.max(1, Math.round(height * scale)),
+    scale
+  };
+}
+
+function getActiveScreenshotElement() {
+  const active = playerState.activeElement;
+  if (active && (active.tagName === "IMG" || active.tagName === "VIDEO")) {
+    return active;
+  }
+
+  const visibleLayer = document.querySelector(".content-layer--visible");
+  if (visibleLayer) {
+    const media = visibleLayer.querySelector("img, video");
+    if (media) return media;
+  }
+
+  return null;
+}
+
+function drawMediaCover(ctx, source, targetWidth, targetHeight) {
+  const sourceWidth = source.videoWidth || source.naturalWidth || targetWidth;
+  const sourceHeight = source.videoHeight || source.naturalHeight || targetHeight;
+  const scale = Math.max(targetWidth / sourceWidth, targetHeight / sourceHeight);
+  const cropWidth = targetWidth / scale;
+  const cropHeight = targetHeight / scale;
+  const sx = Math.max(0, (sourceWidth - cropWidth) / 2);
+  const sy = Math.max(0, (sourceHeight - cropHeight) / 2);
+  ctx.drawImage(source, sx, sy, cropWidth, cropHeight, 0, 0, targetWidth, targetHeight);
+}
+
+function encodeScreenshotCanvas(canvas, source) {
+  const mimeType = "image/jpeg";
+  const dataUrl = canvas.toDataURL(mimeType, 0.82);
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0) throw new Error("Screenshot encoding failed");
+
+  return {
+    mimeType,
+    dataBase64: dataUrl.slice(comma + 1),
+    capturedAt: new Date().toISOString(),
+    width: canvas.width,
+    height: canvas.height,
+    source
+  };
+}
+
+function captureStatusScreenshot(reason) {
+  const viewport = getScreenshotViewport();
+  const canvas = document.createElement("canvas");
+  canvas.width = viewport.canvasWidth;
+  canvas.height = viewport.canvasHeight;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas 2D context unavailable");
+
+  const gradient = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+  gradient.addColorStop(0, "#111827");
+  gradient.addColorStop(1, "#0a0908");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const title = currentBrand?.name || "TomorrowOS";
+  const deviceId = localStorage.getItem("pairedDeviceId") || getDeviceInfo()?.deviceId || "unpaired";
+  const playlistName = playerState.activePlaylist?.name || playerState.activePlaylist?.id || "No playlist playing";
+  const lines = [
+    title,
+    reason,
+    `Device: ${deviceId}`,
+    `Playlist: ${playlistName}`,
+    `Captured: ${new Date().toLocaleString()}`
+  ];
+
+  ctx.fillStyle = "#f9fafb";
+  ctx.textBaseline = "top";
+  ctx.font = `600 ${Math.max(24, Math.round(canvas.width * 0.045))}px sans-serif`;
+  ctx.fillText(lines[0], Math.round(canvas.width * 0.07), Math.round(canvas.height * 0.12));
+  ctx.font = `400 ${Math.max(16, Math.round(canvas.width * 0.022))}px sans-serif`;
+  let y = Math.round(canvas.height * 0.24);
+  for (let i = 1; i < lines.length; i += 1) {
+    ctx.fillText(lines[i], Math.round(canvas.width * 0.07), y);
+    y += Math.round(canvas.height * 0.075);
+  }
+
+  return encodeScreenshotCanvas(canvas, "status");
+}
+
+function readTizenFileBase64(path) {
+  return new Promise((resolve, reject) => {
+    if (!window.tizen?.filesystem?.resolve) {
+      reject(new Error("Tizen filesystem API not available"));
+      return;
+    }
+
+    tizen.filesystem.resolve(
+      path,
+      (file) => {
+        if (!file || file.isDirectory) {
+          reject(new Error(`Screenshot file not found at ${path}`));
+          return;
+        }
+
+        file.openStream(
+          "r",
+          (stream) => {
+            try {
+              const size = Number(file.fileSize) || 0;
+              const dataBase64 = stream.readBase64(size);
+              stream.close();
+              resolve(dataBase64);
+            } catch (err) {
+              try { stream.close(); } catch (_) {}
+              reject(err);
+            }
+          },
+          (err) => reject(new Error(err?.message || "Failed to open screenshot file")),
+          "UTF-8"
+        );
+      },
+      (err) => reject(new Error(err?.message || `Failed to resolve ${path}`)),
+      "r"
+    );
+  });
+}
+
+async function readTizenFileBase64WithRetry(path) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    try {
+      return await readTizenFileBase64(path);
+    } catch (err) {
+      lastError = err;
+      await delayMs(120);
+    }
+  }
+  throw lastError || new Error("Failed to read screenshot file");
+}
+
+async function captureNativeTizenScreen() {
+  const captureScreen = window.webapis?.systemcontrol?.captureScreen;
+  if (typeof captureScreen !== "function") {
+    throw new Error("Tizen captureScreen API not available");
+  }
+
+  try {
+    captureScreen(NATIVE_SCREENSHOT_DIR);
+  } catch (err) {
+    throw new Error(
+      `Tizen captureScreen failed: ${err?.name || err?.code || ""} ${err?.message || err}`.trim()
+    );
+  }
+
+  const dataBase64 = await readTizenFileBase64WithRetry(NATIVE_SCREENSHOT_FILE);
+  if (!dataBase64 || typeof dataBase64 !== "string") {
+    throw new Error("Tizen captureScreen returned an empty file");
+  }
+
+  return {
+    mimeType: "image/jpeg",
+    dataBase64,
+    capturedAt: new Date().toISOString(),
+    source: "tizen-captureScreen"
+  };
+}
+
+async function captureDeviceScreenshot() {
+  try {
+    return await captureNativeTizenScreen();
+  } catch (err) {
+    console.warn("[TomorrowOS][screenshot] native capture failed, using fallback:", err);
+  }
+
+  if (avPlayActive) {
+    return captureStatusScreenshot(
+      "AVPlay video is playing. Native AVPlay frame capture is not available in the Tizen web runtime."
+    );
+  }
+
+  const el = getActiveScreenshotElement();
+  if (!el) {
+    return captureStatusScreenshot("No playlist content is currently playing.");
+  }
+
+  if (el.tagName === "VIDEO" && el.readyState < 2) {
+    throw new Error("Video frame is not ready for screenshot");
+  }
+
+  if (el.tagName === "IMG" && !el.complete) {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Image not ready for screenshot")), 3000);
+      el.addEventListener("load", () => {
+        clearTimeout(timer);
+        resolve();
+      }, { once: true });
+      el.addEventListener("error", () => {
+        clearTimeout(timer);
+        reject(new Error("Image failed before screenshot"));
+      }, { once: true });
+    });
+  }
+
+  const viewport = getScreenshotViewport();
+  const canvas = document.createElement("canvas");
+  canvas.width = viewport.canvasWidth;
+  canvas.height = viewport.canvasHeight;
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas 2D context unavailable");
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const rect = el.getBoundingClientRect();
+  ctx.drawImage(
+    el,
+    Math.round(rect.left * viewport.scale),
+    Math.round(rect.top * viewport.scale),
+    Math.round(rect.width * viewport.scale),
+    Math.round(rect.height * viewport.scale)
+  );
+
+  return encodeScreenshotCanvas(canvas, "media-element");
 }
 
 

@@ -86,7 +86,7 @@ Project metadata and privileges are defined in:
 Typical install command used during development:
 
 ```powershell
-tizen install -n "D:\Amped Digital\TomorrowOS\Tomorrow MVP\build\tizen\tomorrowosmvp.wgt" -t <DEVICE_NAME>
+tizen install -n "D:\Amped Digital\TomorrowOS\Tomorrow MVP\build\tizen\TomorrowOS.wgt" -t <DEVICE_NAME>
 ```
 
 ## Configuration

@@ -4660,7 +4660,6 @@ async function handleAvPlayStreamCompleted(completedSlot) {
         await advancePlaylistAfterItem(latestPlaylist, fromIndex);
         return;
       }
-      clearPrefetchedImage();
       playerState.playlistLoopItems = getPlayableItems(latestPlaylist).slice();
     }
 
@@ -4675,6 +4674,11 @@ async function handleAvPlayStreamCompleted(completedSlot) {
 
     const nextType = getContentType(nextItem?.url, nextItem?.type);
     if (nextType !== "video") {
+      if (nextType === "image") {
+        await playPlaylistSequence(latestPlaylist, nextIndex, 0);
+        return;
+      }
+      clearPrefetchedImage();
       stopAvPlayDualPlayers({ stillModeOnSlot: completedSlot });
       await advancePlaylistAfterItem(latestPlaylist, fromIndex);
       return;

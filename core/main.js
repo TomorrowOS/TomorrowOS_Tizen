@@ -26,6 +26,209 @@ function reportDeviceLog(level, message, details = {}, source = "player") {
   } catch (_) {}
 }
 
+// ============================================================
+// Media playback diagnostics (logging only — no behavior change).
+// Records the exact path/URI handed to <img>/AVPlay and, on failure,
+// probes the file on disk (existence, size, toURI, magic bytes) so the
+// CMS device log shows the real root cause of an image/video failure.
+// ============================================================
+const avPlayLastOpenUrlBySlot = {};
+let avPlaySingleLastOpenUrl = null;
+
+// AVPlay and <img> on Tizen 6.5 require an absolute file:// URI for local
+// content; a bare "/opt/usr/..." path yields PLAYER_ERROR_INVALID_URI. The
+// downloaded file name is sanitized (no spaces), so simple prefixing is safe.
+function toPlayableFileUri(localPath) {
+  const value = String(localPath || "");
+  if (/^(file|https?|blob|data):/i.test(value)) return value;
+  if (value.startsWith("/")) return `file://${value}`;
+  return value;
+}
+
+function getTizenPlatformVersionForDiag() {
+  try {
+    const version = globalThis.tizen?.systeminfo?.getCapability?.(
+      "http://tizen.org/feature/platform.version"
+    );
+    if (version) {
+      const trimmed = String(version).trim();
+      if (trimmed) return trimmed;
+    }
+  } catch (_) {}
+  try {
+    const firmware = window.webapis?.productinfo?.getFirmware?.();
+    const match = String(firmware || "").match(/(\d+\.\d+)/);
+    if (match) return match[1];
+  } catch (_) {}
+  return null;
+}
+
+function readMediaMagicHeaderHexForDiag(path, byteCount) {
+  return new Promise((resolve) => {
+    if (!window.tizen?.filesystem?.resolve) {
+      resolve(null);
+      return;
+    }
+    tizen.filesystem.resolve(
+      path,
+      (file) => {
+        if (!file || file.isDirectory) {
+          resolve(null);
+          return;
+        }
+        try {
+          file.openStream(
+            "r",
+            (stream) => {
+              try {
+                const size = Math.min(byteCount, Number(file.fileSize) || byteCount);
+                const dataBase64 = stream.readBase64(size);
+                stream.close();
+                const binary = atob(String(dataBase64 || ""));
+                let hex = "";
+                for (let i = 0; i < binary.length; i += 1) {
+                  hex += binary.charCodeAt(i).toString(16).padStart(2, "0") + " ";
+                }
+                resolve(hex.trim() || null);
+              } catch (err) {
+                try { stream.close(); } catch (_) {}
+                resolve(null);
+              }
+            },
+            () => resolve(null),
+            "UTF-8"
+          );
+        } catch (_) {
+          resolve(null);
+        }
+      },
+      () => resolve(null),
+      "r"
+    );
+  });
+}
+
+function resolveFileEntryForDiag(path) {
+  return new Promise((resolve, reject) => {
+    if (!window.tizen?.filesystem?.resolve) {
+      reject(new Error("Tizen filesystem API not available"));
+      return;
+    }
+    const value = String(path || "").trim();
+    const candidates = [value];
+    const virtualMatch = value.match(
+      /(?:downloads|wgt-private|wgt-private-tmp)\/[^\s]*$/
+    );
+    if (virtualMatch && virtualMatch[0] !== value) candidates.push(virtualMatch[0]);
+
+    const tryAt = (index) => {
+      if (index >= candidates.length) {
+        reject(new Error(`Failed to resolve ${value}`));
+        return;
+      }
+      tizen.filesystem.resolve(
+        candidates[index],
+        (entry) => resolve(entry),
+        () => tryAt(index + 1),
+        "r"
+      );
+    };
+    tryAt(0);
+  });
+}
+
+async function collectMediaDiagnostics(playedUrl, type) {
+  const value = String(playedUrl || "");
+  const diagnostics = {
+    type,
+    playedUrl: value,
+    playedUrlKind: /^data:/i.test(value)
+      ? "dataURL"
+      : /^blob:/i.test(value)
+      ? "blobURL"
+      : /^file:/i.test(value)
+      ? "fileURL"
+      : /^https?:/i.test(value)
+      ? "httpURL"
+      : "rawPath",
+    tizenVersion: getTizenPlatformVersionForDiag(),
+    fileResolved: false,
+    fullPath: null,
+    toURI: null,
+    fileSize: null,
+    magicHex: null
+  };
+
+  if (diagnostics.playedUrlKind === "httpURL" || diagnostics.playedUrlKind === "dataURL") {
+    return diagnostics;
+  }
+
+  const probePath = value.replace(/^file:\/\//i, "");
+
+  try {
+    const entry = await resolveFileEntryForDiag(probePath);
+    diagnostics.fileResolved = true;
+    diagnostics.fullPath = entry.fullPath || null;
+    diagnostics.fileSize = Number(entry.fileSize) || 0;
+    try {
+      diagnostics.toURI = typeof entry.toURI === "function" ? entry.toURI() : null;
+    } catch (_) {}
+    diagnostics.toURIMatchesPlayed =
+      diagnostics.toURI != null && diagnostics.toURI === value;
+    diagnostics.magicHex = await readMediaMagicHeaderHexForDiag(
+      diagnostics.fullPath || probePath,
+      16
+    );
+  } catch (err) {
+    diagnostics.resolveError = err?.message || String(err);
+  }
+
+  return diagnostics;
+}
+
+function logMediaFailureDiagnostics(message, playedUrl, type, extraDetails = {}, source = type === "image" ? "image" : "avplay") {
+  collectMediaDiagnostics(playedUrl, type)
+    .then((diagnostics) => {
+      reportDeviceLog("error", message, { ...extraDetails, diagnostics }, source);
+    })
+    .catch((err) => {
+      reportDeviceLog("error", message, {
+        ...extraDetails,
+        diagnosticsError: err?.message || String(err)
+      }, source);
+    });
+}
+
+function buildDownloadUrlDiagnostics(sourceUrl, downloadUrl) {
+  const raw = String(downloadUrl || sourceUrl || "");
+  const diag = {
+    sourceUrl: String(sourceUrl || ""),
+    downloadUrl: raw,
+    hasSpaces: /\s/.test(raw),
+    hasParens: /[()]/.test(raw),
+    hasNonAscii: /[^\x00-\x7F]/.test(raw),
+    encodedUrl: null,
+    encodedDiffersFromDownloadUrl: null
+  };
+  try {
+    const parsed = new URL(raw);
+    const encodedPath = parsed.pathname
+      .split("/")
+      .map((segment) => encodeURIComponent(decodeURIComponent(segment)))
+      .join("/");
+    diag.encodedUrl = `${parsed.origin}${encodedPath}${parsed.search || ""}`;
+    diag.encodedDiffersFromDownloadUrl = diag.encodedUrl !== raw;
+  } catch (err) {
+    diag.encodeError = err?.message || String(err);
+  }
+  return diag;
+}
+
+function logDownloadFailureDiagnostics(message, sourceUrl, downloadUrl, extraDetails = {}) {
+  const diagnostics = buildDownloadUrlDiagnostics(sourceUrl, downloadUrl);
+  reportDeviceLog("error", message, { ...extraDetails, diagnostics }, "download");
+}
+
 function getHttpEndPoint(cmsEp) {
   return cmsEp.replace("ws://", "http://").replace("wss://", "https://");
 }
@@ -3126,7 +3329,7 @@ async function warmPlaylistImagesDecode(playlist, sessionId) {
     try {
       const cache = await ensureContentCached(item, { silent: true });
       if (sessionId !== playerState.backgroundCacheSession) return;
-      if (cache.localPath) await ensureImageDecoded(cache.localPath);
+      if (cache.localPath) await ensureImageDecoded(toPlayableFileUri(cache.localPath));
     } catch (_) {}
   }
 }
@@ -4414,15 +4617,24 @@ function mountImageInLayer(layerEl, url, options = {}) {
       };
 
       img.onload = onReady;
-      img.onerror = () => reject(new Error("Image load failed"));
+      img.onerror = () => {
+        logMediaFailureDiagnostics("Image load failed", url, "image", {
+          sourceUrl: url,
+          displayUrlKind: /^data:/i.test(String(displayUrl))
+            ? "dataURL(downscaled)"
+            : String(displayUrl).slice(0, 140)
+        });
+        reject(new Error("Image load failed"));
+      };
       layerEl.appendChild(img);
       img.src = displayUrl;
       if (img.complete && img.naturalWidth > 0) onReady();
     });
 
-  return ensureImageDecoded(url)
+  const imageUri = toPlayableFileUri(url);
+  return ensureImageDecoded(imageUri)
     .catch(() => null)
-    .then((warmed) => resolveDisplayImageUrl(url, warmed?.img || warmed))
+    .then((warmed) => resolveDisplayImageUrl(imageUri, warmed?.img || warmed))
     .then((displayUrl) => mountDecoded(displayUrl));
 }
 
@@ -4531,10 +4743,12 @@ function makeAvPlayDualListener(slot) {
         slot,
         err: err || "unknown"
       });
-      reportDeviceLog("error", "AVPlay dual listener onerror", {
-        slot,
-        err: err || "unknown"
-      }, "avplay");
+      logMediaFailureDiagnostics(
+        "AVPlay dual listener onerror",
+        avPlayLastOpenUrlBySlot[slot],
+        "video",
+        { slot, err: err || "unknown" }
+      );
       stopAvPlayDualPlayers();
       releaseAvPlayVisual();
       void showBrandFallback();
@@ -4575,7 +4789,9 @@ async function seamlessSwitchAvPlayDual(targetSlot, url, contextPatch) {
   try { completedPlayer.setVideoStillMode("true"); } catch (_) {}
   try { completedPlayer.stop(); } catch (_) {}
 
-  targetPlayer.open(url);
+  const targetUri = toPlayableFileUri(url);
+  avPlayLastOpenUrlBySlot[targetSlot] = targetUri;
+  targetPlayer.open(targetUri);
   targetPlayer.setListener(makeAvPlayDualListener(targetSlot));
   applyAvPlayDualDisplaySettings(targetPlayer, orient);
 
@@ -4591,6 +4807,12 @@ async function seamlessSwitchAvPlayDual(targetSlot, url, contextPatch) {
     };
     if (typeof targetPlayer.prepareAsync === "function") {
       targetPlayer.prepareAsync(onPrepared, (err) => {
+        logMediaFailureDiagnostics(
+          "AVPlay dual prepare failed",
+          avPlayLastOpenUrlBySlot[targetSlot],
+          "video",
+          { slot: targetSlot, phase: "seamlessSwitch", err: err || "unknown" }
+        );
         reject(new Error("AVPlay dual prepare failed: " + (err || "unknown")));
       });
     } else {
@@ -4791,7 +5013,9 @@ async function mountAvPlayDualVideo(layerEl, url, orient, options = {}) {
       setAvPlayShowing(true);
       avPlayDual.enabled = true;
 
-      player.open(url);
+      const playUri = toPlayableFileUri(url);
+      avPlayLastOpenUrlBySlot[slot] = playUri;
+      player.open(playUri);
       player.setListener(listener);
       applyAvPlayDualDisplaySettings(player, orient);
 
@@ -4830,6 +5054,12 @@ async function mountAvPlayDualVideo(layerEl, url, orient, options = {}) {
         player.prepareAsync(
           onPrepared,
           (err) => {
+            logMediaFailureDiagnostics(
+              "AVPlay dual prepare failed",
+              avPlayLastOpenUrlBySlot[slot],
+              "video",
+              { slot, phase: "mount", seamlessSwitch, err: err || "unknown" }
+            );
             if (!seamlessSwitch) {
               stopAvPlayDualPlayers();
               releaseAvPlayVisual();
@@ -5058,7 +5288,9 @@ async function mountAvPlayVideo(layerEl, url, orient, options = {}) {
       setAvPlayShowing(true);
 
       console.log("[TomorrowOS][avplay] calling webapis.avplay.open");
-      webapis.avplay.open(url);
+      const playUri = toPlayableFileUri(url);
+      avPlaySingleLastOpenUrl = playUri;
+      webapis.avplay.open(playUri);
 
       const screenW = window.screen.width || 1920;
       const screenH = window.screen.height || 1080;
@@ -5133,13 +5365,12 @@ async function mountAvPlayVideo(layerEl, url, orient, options = {}) {
             avState: getAvPlayStateSafe(),
             err: err || "unknown"
           });
-          reportDeviceLog("error", "AVPlay listener onerror", {
-            url,
+          logMediaFailureDiagnostics("AVPlay listener onerror", url, "video", {
             orient,
             seekMs,
             avState: getAvPlayStateSafe(),
             err: err || "unknown"
-          }, "avplay");
+          });
           forceResetAvPlay();
           rejectOnce(new Error("AVPlayer onerror: " + (err || "unknown")));
         },
@@ -5153,12 +5384,11 @@ async function mountAvPlayVideo(layerEl, url, orient, options = {}) {
           seekMs,
           avState: getAvPlayStateSafe()
         });
-        reportDeviceLog("error", "AVPlay prepare timeout", {
-          url,
+        logMediaFailureDiagnostics("AVPlay prepare timeout", url, "video", {
           orient,
           seekMs,
           avState: getAvPlayStateSafe()
-        }, "avplay");
+        });
         forceResetAvPlay();
         rejectOnce(new Error("AVPlayer prepare timeout"));
       }, 15000);
@@ -5200,13 +5430,12 @@ async function mountAvPlayVideo(layerEl, url, orient, options = {}) {
             avState: getAvPlayStateSafe(),
             err: err || "unknown"
           });
-          reportDeviceLog("error", "AVPlay prepareAsync failed", {
-            url,
+          logMediaFailureDiagnostics("AVPlay prepareAsync failed", url, "video", {
             orient,
             seekMs,
             avState: getAvPlayStateSafe(),
             err: err || "unknown"
-          }, "avplay");
+          });
           forceResetAvPlay();
           rejectOnce(new Error("AVPlayer prepare failed: " + (err || "unknown")));
         }
@@ -5259,6 +5488,7 @@ function mountHtmlVideoInLayer(layerEl, url, options = {}) {
     stopAvPlayIfActive();
   }
   const seekMs = Math.max(0, Number(options.seekMs) || 0);
+  const videoUri = toPlayableFileUri(url);
   return new Promise((resolve, reject) => {
     const video = document.createElement("video");
     video.className = "content-video content-video--loading";
@@ -5297,14 +5527,14 @@ function mountHtmlVideoInLayer(layerEl, url, options = {}) {
     const onError = () => {
       const mediaErr = video.error;
       const errDetails = {
-        src: video.currentSrc || video.src || url,
+        src: video.currentSrc || video.src || videoUri,
         code: mediaErr?.code ?? null,
         message: mediaErr?.message ?? null,
         readyState: video.readyState,
         networkState: video.networkState
       };
       console.error("[TomorrowOS][video] HTML video load failed", errDetails);
-      reportDeviceLog("error", "HTML video load failed", errDetails, "html-video");
+      logMediaFailureDiagnostics("HTML video load failed", videoUri, "video", errDetails, "html-video");
       cleanup();
       reject(new Error(`Video load failed (code=${mediaErr?.code ?? "unknown"})`));
     };
@@ -5324,7 +5554,7 @@ function mountHtmlVideoInLayer(layerEl, url, options = {}) {
     video.addEventListener("error", onError, { once: true });
 
     layerEl.appendChild(video);
-    video.src = url;
+    video.src = videoUri;
 
     const playPromise = video.play();
     if (playPromise && typeof playPromise.catch === "function") {
@@ -6008,16 +6238,39 @@ function getFileExtensionFromUrl(url, fallbackExt) {
   return ext;
 }
 
+function encodeHttpUrlForDownload(url) {
+  const value = String(url || "").trim();
+  if (!value) return value;
+  try {
+    const parsed = new URL(value);
+    const encodedPath = parsed.pathname
+      .split("/")
+      .map((segment) => {
+        try {
+          return encodeURIComponent(decodeURIComponent(segment));
+        } catch (_) {
+          return encodeURIComponent(segment);
+        }
+      })
+      .join("/");
+    return `${parsed.origin}${encodedPath}${parsed.search || ""}${parsed.hash || ""}`;
+  } catch (_) {
+    return value;
+  }
+}
+
 function resolveContentDownloadUrl(url) {
   const trimmed = String(url || "").trim();
   if (!trimmed) return trimmed;
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return encodeHttpUrlForDownload(trimmed);
   if (/^wss?:\/\//i.test(trimmed)) {
-    return trimmed.replace(/^wss:/i, "https:").replace(/^ws:/i, "http:");
+    return encodeHttpUrlForDownload(
+      trimmed.replace(/^wss:/i, "https:").replace(/^ws:/i, "http:")
+    );
   }
   if (!httpEndpoint) return trimmed;
   try {
-    return new URL(trimmed, `${httpEndpoint}/`).href;
+    return encodeHttpUrlForDownload(new URL(trimmed, `${httpEndpoint}/`).href);
   } catch (_) {
     return trimmed;
   }
@@ -6073,6 +6326,10 @@ async function downloadToCacheNow(downloadUrl, fileName, sourceUrl = downloadUrl
         onfailed: function (id, error) {
           delete activeDownloads[id];
           setDebug(`Download failed: ${error.name} ${error.message}`);
+          logDownloadFailureDiagnostics("Download failed", sourceUrl, downloadUrl, {
+            fileName,
+            err: `${error.name}: ${error.message}`
+          });
           reject(new Error(error.name + ": " + error.message));
         },
 

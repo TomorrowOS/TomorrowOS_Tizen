@@ -9,8 +9,8 @@ RhLxto4NyQ==</DigestValue>
 </Reference>
 <Reference URI="config.xml">
 <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
-<DigestValue>xj5e3HRluPjOjZdhb3ztKM+0fmEB2b9NBYx4xROttx/4bpkAM7uIf8jylOi23rxCE65Gmj/bofri
-U5/DnRLixw==</DigestValue>
+<DigestValue>Efs/Qs4yfAtOXeoD04/F+QqgDbgBPggjmfHBBt6uB6Ay2m96ZfgvuoyBjk0douqi22du8iYQwqFs
+non2XvadWg==</DigestValue>
 </Reference>
 <Reference URI="index.html">
 <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
@@ -19,8 +19,8 @@ pzZ6+caJ+A==</DigestValue>
 </Reference>
 <Reference URI="main.js">
 <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
-<DigestValue>ite66ku1SijmHbQGNudhuXWBLTP6z/2Bx8QTDvLWiknPUdmB//T8JiQnZ3KOrxxyu8fApcndwCMW
-1bSbBWAgfg==</DigestValue>
+<DigestValue>Bi4DoeHdxlf6UfxlttwKKxaHPB1gl8TRhM/qfee/J+K6SFQXwgKFQoYsoEMCYoT5tsZtmBrTMRGh
+9OSQnucf8A==</DigestValue>
 </Reference>
 <Reference URI="quiet-state-bind.js">
 <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
@@ -52,11 +52,11 @@ QY10fG1EWQ==</DigestValue>
 </Reference>
 </SignedInfo>
 <SignatureValue>
-esviM2AQgjjZEhxSGLpbF8pwIn6O7MwXLJo/lOkZ+nWcK2lX5HETfUJH1JKzX44M2sAJLLF3TLe1
-GhBRt1cBD5nd5k8pJLwnBLXnsih5GAkxN9Nsx5424X9XwleRTxrmiZMLXc9UAVZq0w6cFaly0Zll
-p1Z3zzRyxvPe5gE8ADSGKTmQ/I2RG+TWtN9WcU3Uk5r5H2Z08e++X+uqXXnL3mTszTVatVb85hDo
-FD46KPB51qC8nC7F1H4QlMYwzMFhcspt3HFk7qkaUlzvIq3kRAoDyQo9lp5meUbNHyKK6Jbq6muI
-VE6GSr6zzC4G+SwfYoPwevgrQprPhG6/Y/ew8A==
+og3p2/G7yig7wonlF6pPPIyPq2DHQtb+xlCAj7rV9NhaZhH31/pgCsRXe/Xjlpp5ZTzrKNxKKrq6
+oiOzlLXDUrf0IvLE/k4FF5SfSUeui0p/+uEtiZAbBQh0Y3G6c1TedJHHeREmbGll0FPwO0Yk/92m
+nYgzRZBq8fuA42g818sMk6jN4Hq3RwVxM+cLpUHeeQ3uj0H8cwRxs2Y/9lF8YC+v59CIbrVW35q1
+8ush1fcTQ2OHpvkjHIRqP6WSaCdc8tUht8A/aKF5Mx9BKnnHReow9yUTsQ7FXhJB7w/YuqU6nscg
+gTdichPlKVpR7tM7OF4f8gTmEC7qhacNHEcFYg==
 </SignatureValue>
 <KeyInfo>
 <X509Data>

@@ -9,6 +9,163 @@ let cmsWebSocket = null;
 /** False while CMS WebSocket is down (idle static page shows reconnecting). */
 let cmsSocketConnected = false;
 
+const CMS_PING_INTERVAL_MS = 15000;
+const CMS_PING_MAX_MISSES = 2;
+const CMS_HTTP_PROBE_TIMEOUT_MS = 5000;
+const CMS_CONNECT_TIMEOUT_MS = 12000;
+const CMS_RECONNECT_DELAY_MS = 1000;
+
+let cmsPingTimer = null;
+let cmsPingAwaitingPong = false;
+let cmsPingMisses = 0;
+let cmsConnectTimeoutTimer = null;
+let cmsWatchdogHttpInFlight = false;
+
+function stopCmsPing() {
+  if (cmsPingTimer) {
+    clearInterval(cmsPingTimer);
+    cmsPingTimer = null;
+  }
+  cmsPingAwaitingPong = false;
+  cmsPingMisses = 0;
+}
+
+function clearCmsConnectTimeout() {
+  if (cmsConnectTimeoutTimer) {
+    clearTimeout(cmsConnectTimeoutTimer);
+    cmsConnectTimeoutTimer = null;
+  }
+}
+
+function scheduleCmsConnectTimeout(socket) {
+  clearCmsConnectTimeout();
+  cmsConnectTimeoutTimer = setTimeout(() => {
+    cmsConnectTimeoutTimer = null;
+    if (socket.readyState === WebSocket.CONNECTING) {
+      closeCmsSocketForReconnect(socket, "CMS connect timeout");
+    }
+  }, CMS_CONNECT_TIMEOUT_MS);
+}
+
+function closeCmsSocketForReconnect(socket, reason) {
+  console.warn(`[TomorrowOS] ${reason} — closing socket`);
+  stopCmsPing();
+  if (!socket) return;
+  const state = socket.readyState;
+  if (state !== WebSocket.OPEN && state !== WebSocket.CONNECTING) return;
+  try {
+    socket.close();
+  } catch (_) {}
+}
+
+async function probeCmsHttpReachable() {
+  if (!httpEndpoint) return false;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CMS_HTTP_PROBE_TIMEOUT_MS);
+    const res = await fetch(`${httpEndpoint}/brand.json`, {
+      cache: "no-store",
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Ask the current HTTP CMS whether this device is live-connected (not the old WS peer). */
+async function probeCmsDeviceConnectedOnServer() {
+  const deviceId = localStorage.getItem("pairedDeviceId");
+  if (!deviceId || !httpEndpoint) return null;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CMS_HTTP_PROBE_TIMEOUT_MS);
+    const res = await fetch(`${httpEndpoint}/devices`, {
+      cache: "no-store",
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const devices = Array.isArray(data.devices) ? data.devices : [];
+    const record = devices.find((entry) => entry.deviceId === deviceId);
+    if (!record) return false;
+    return !!record.connected;
+  } catch {
+    return null;
+  }
+}
+
+async function checkCmsHttpLiveness(socket) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  if (cmsWatchdogHttpInFlight) return;
+  cmsWatchdogHttpInFlight = true;
+  try {
+    const httpOk = await probeCmsHttpReachable();
+    if (!httpOk) {
+      closeCmsSocketForReconnect(socket, "CMS HTTP unreachable");
+      return;
+    }
+
+    if (cmsSocketConnected) {
+      const serverConnected = await probeCmsDeviceConnectedOnServer();
+      if (serverConnected === false) {
+        closeCmsSocketForReconnect(socket, "CMS device not registered on server");
+        return;
+      }
+    }
+
+    if (cmsPingAwaitingPong && cmsPingMisses >= 1) {
+      closeCmsSocketForReconnect(socket, "CMS HTTP ok but WebSocket stale");
+    }
+  } finally {
+    cmsWatchdogHttpInFlight = false;
+  }
+}
+
+function sendCmsPing(socket) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+
+  if (cmsPingAwaitingPong) {
+    cmsPingMisses += 1;
+    if (cmsPingMisses >= CMS_PING_MAX_MISSES) {
+      closeCmsSocketForReconnect(socket, "CMS ping timeout");
+      return;
+    }
+  }
+
+  try {
+    socket.send(
+      JSON.stringify({
+        type: "device.ping",
+        timestamp: new Date().toISOString()
+      })
+    );
+    cmsPingAwaitingPong = true;
+  } catch (err) {
+    console.warn("[TomorrowOS] CMS ping send failed:", err);
+    closeCmsSocketForReconnect(socket, "CMS ping send failed");
+  }
+}
+
+function runCmsWatchdog(socket) {
+  void checkCmsHttpLiveness(socket);
+  sendCmsPing(socket);
+}
+
+function startCmsPing(socket) {
+  stopCmsPing();
+  runCmsWatchdog(socket);
+  cmsPingTimer = setInterval(() => runCmsWatchdog(socket), CMS_PING_INTERVAL_MS);
+}
+
+function handleCmsPong() {
+  cmsPingAwaitingPong = false;
+  cmsPingMisses = 0;
+}
+
 function reportDeviceLog(level, message, details = {}, source = "player") {
   const socket = cmsWebSocket;
   if (!socket || socket.readyState !== WebSocket.OPEN) return;
@@ -2375,11 +2532,26 @@ function connect() {
 
   cmsSocketConnected = false;
   refreshIdleScreenConnectionStatus();
+  stopCmsPing();
+  clearCmsConnectTimeout();
+
+  const staleSocket = cmsWebSocket;
+  if (
+    staleSocket &&
+    staleSocket.readyState !== WebSocket.CLOSED &&
+    staleSocket.readyState !== WebSocket.CLOSING
+  ) {
+    try {
+      staleSocket.close();
+    } catch (_) {}
+  }
 
   const socket = new WebSocket(cmsEndpoint);
   cmsWebSocket = socket;
+  scheduleCmsConnectTimeout(socket);
 
   socket.onopen = () => {
+    clearCmsConnectTimeout();
     const pairedDeviceId = localStorage.getItem("pairedDeviceId");
     const pairingToken = localStorage.getItem("pairingToken");
 
@@ -2391,21 +2563,27 @@ function connect() {
         pairingToken,
         ...buildDeviceHandshake()
       }));
-      return;
+    } else {
+      socket.send(JSON.stringify({
+        type: "device.hello",
+        deviceId,
+        ...buildDeviceHandshake()
+      }));
+
+      startPairingCodeRollAnimation();
+      setPairingStatusMessage("Connected. Requesting pairing code...");
     }
 
-    socket.send(JSON.stringify({
-      type: "device.hello",
-      deviceId,
-      ...buildDeviceHandshake()
-    }));
-
-    startPairingCodeRollAnimation();
-    setPairingStatusMessage("Connected. Requesting pairing code...");
+    startCmsPing(socket);
   };
 
   socket.onmessage = async (event) => {
     const msg = JSON.parse(event.data);
+
+    if (msg.type === "device.pong") {
+      handleCmsPong();
+      return;
+    }
 
     if (msg.type === "brand.snapshot" && msg.brand) {
       applyBrandFromCms(msg.brand);
@@ -2640,7 +2818,10 @@ function connect() {
   };
 
   socket.onclose = () => {
-    if (cmsWebSocket === socket) cmsWebSocket = null;
+    clearCmsConnectTimeout();
+    stopCmsPing();
+    const shouldReconnect = cmsWebSocket === socket;
+    if (shouldReconnect) cmsWebSocket = null;
     cmsSocketConnected = false;
     refreshIdleScreenConnectionStatus();
 
@@ -2649,7 +2830,7 @@ function connect() {
     if (!pairedDeviceId || !pairingToken) {
       setPairingStatusMessage("Disconnected. Retrying...");
     }
-    setTimeout(connect, 3000);
+    if (shouldReconnect) setTimeout(connect, CMS_RECONNECT_DELAY_MS);
   };
 
   socket.onerror = () => {

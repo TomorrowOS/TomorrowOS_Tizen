@@ -1711,6 +1711,7 @@ function proceedAfterIntro() {
       });
     }
 
+    ensureOnOffTimerScheduler();
     connect();
   } else {
     showCmsSetupUI();
@@ -1828,9 +1829,137 @@ const ORIENT_RELOAD_KEY = "tomorrowos.orientReload";
 const REBOOT_RESUME_KEY = "tomorrowos.rebootResume";
 const REPAIR_RESUME_KEY = "tomorrowos.repairResume";
 const REPAIR_RESUME_META_KEY = "tomorrowos.repairResumeMeta";
+const ON_OFF_TIMER_KEY = "tomorrowos.onOffTimer";
+const ON_OFF_TIMER_TICK_MS = 30 * 1000;
 const RESUME_MAX_AGE_MS = 60000;
 const RESUME_REBOOT_MAX_AGE_MS = 30 * 60 * 1000;
 const RESUME_REPAIR_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+let onOffTimerTick = null;
+let lastAppliedPanelMute = null;
+
+function parseHhMmToMinutes(value) {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(value || "").trim());
+  if (!match) return null;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
+
+function normalizeOnOffTimerLocal(input) {
+  if (!input || typeof input !== "object") return null;
+  const enabled = Boolean(input.enabled);
+  const turnOnAt = String(input.turnOnAt || "").trim();
+  const turnOffAt = String(input.turnOffAt || "").trim();
+  if (parseHhMmToMinutes(turnOnAt) == null || parseHhMmToMinutes(turnOffAt) == null) {
+    return null;
+  }
+  if (turnOnAt === turnOffAt) return null;
+  return { enabled, turnOnAt, turnOffAt };
+}
+
+function loadOnOffTimer() {
+  try {
+    const raw = localStorage.getItem(ON_OFF_TIMER_KEY);
+    if (!raw) return null;
+    return normalizeOnOffTimerLocal(JSON.parse(raw));
+  } catch (_) {
+    return null;
+  }
+}
+
+function persistOnOffTimer(timer) {
+  const normalized = normalizeOnOffTimerLocal(timer);
+  if (!normalized) {
+    try {
+      localStorage.removeItem(ON_OFF_TIMER_KEY);
+    } catch (_) {}
+    return null;
+  }
+  try {
+    localStorage.setItem(ON_OFF_TIMER_KEY, JSON.stringify(normalized));
+  } catch (_) {}
+  return normalized;
+}
+
+function setPanelMuteState(muted) {
+  const setPanelMute = window.webapis?.systemcontrol?.setPanelMute;
+  if (typeof setPanelMute !== "function") {
+    throw new Error("Tizen systemcontrol.setPanelMute not available");
+  }
+  // ON = panel mute (screen black); OFF = unmute. Device stays powered / CMS-connected.
+  setPanelMute(muted ? "ON" : "OFF");
+  lastAppliedPanelMute = muted;
+}
+
+function shouldScreenBeOn(timer, now = new Date()) {
+  if (!timer?.enabled) return true;
+  const onMinutes = parseHhMmToMinutes(timer.turnOnAt);
+  const offMinutes = parseHhMmToMinutes(timer.turnOffAt);
+  if (onMinutes == null || offMinutes == null) return true;
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+  if (onMinutes < offMinutes) {
+    return nowMinutes >= onMinutes && nowMinutes < offMinutes;
+  }
+  // Overnight window (e.g. on 22:00, off 06:00).
+  return nowMinutes >= onMinutes || nowMinutes < offMinutes;
+}
+
+function applyOnOffTimerNow(reason) {
+  const timer = loadOnOffTimer();
+  if (!timer || !timer.enabled) {
+    if (lastAppliedPanelMute === true) {
+      try {
+        setPanelMuteState(false);
+        console.log("[TomorrowOS][onOffTimer] unmuted (timer disabled)", reason || "");
+      } catch (err) {
+        console.error("[TomorrowOS][onOffTimer] unmute failed:", err);
+      }
+    }
+    return { applied: false, muted: false, timer };
+  }
+
+  const screenOn = shouldScreenBeOn(timer);
+  const muted = !screenOn;
+  if (lastAppliedPanelMute === muted) {
+    return { applied: false, muted, timer };
+  }
+  try {
+    setPanelMuteState(muted);
+    console.log(
+      "[TomorrowOS][onOffTimer] panel mute",
+      muted ? "ON" : "OFF",
+      timer.turnOnAt,
+      "→",
+      timer.turnOffAt,
+      reason || ""
+    );
+    return { applied: true, muted, timer };
+  } catch (err) {
+    console.error("[TomorrowOS][onOffTimer] setPanelMute failed:", err);
+    return { applied: false, muted, timer, error: err.message };
+  }
+}
+
+function ensureOnOffTimerScheduler() {
+  if (onOffTimerTick) return;
+  applyOnOffTimerNow("scheduler-start");
+  onOffTimerTick = setInterval(() => {
+    applyOnOffTimerNow("tick");
+  }, ON_OFF_TIMER_TICK_MS);
+}
+
+function setOnOffTimerFromCms(timerInput) {
+  const normalized = persistOnOffTimer(timerInput);
+  ensureOnOffTimerScheduler();
+  const result = applyOnOffTimerNow("cms-set");
+  return {
+    onOffTimer: normalized,
+    muted: Boolean(result.muted),
+    applied: Boolean(result.applied),
+    message: normalized?.enabled
+      ? "On/off timer saved (panel mute schedule)"
+      : "On/off timer disabled"
+  };
+}
 
 function getResumeMaxAgeMs(state) {
   if (state?.reason === "reboot") return RESUME_REBOOT_MAX_AGE_MS;
@@ -2595,6 +2724,8 @@ function connect() {
 
     if (msg.type === "device.resumed" && msg.method === "tomorrowos.pairing.resume") {
       cmsSocketConnected = true;
+      ensureOnOffTimerScheduler();
+      applyOnOffTimerNow("device.resumed");
       if (playerState.playlistPlaybackActive) {
         refreshIdleScreenConnectionStatus();
       } else if (peekRepairResumePending()) {
@@ -2627,6 +2758,8 @@ function connect() {
       localStorage.setItem("pairedAt", new Date().toISOString());
 
       cmsSocketConnected = true;
+      ensureOnOffTimerScheduler();
+      applyOnOffTimerNow("pairing.verified");
       if (peekRepairResumePending()) {
         const ok = await completeRepairRehydrate("pairing.verified");
         if (!ok && !playerState.playlistPlaybackActive) {
@@ -2746,6 +2879,28 @@ function connect() {
         }, 150);
     
 
+      } catch (err) {
+        socket.send(JSON.stringify({
+          type: "command.result",
+          commandId: msg.commandId,
+          method: msg.method,
+          status: "failed",
+          error: err.message
+        }));
+      }
+    }
+
+    if (msg.type === "command" && msg.method === "device.display.setOnOffTimer") {
+      try {
+        const timerInput = msg.params?.onOffTimer ?? msg.params;
+        const data = setOnOffTimerFromCms(timerInput);
+        socket.send(JSON.stringify({
+          type: "command.result",
+          commandId: msg.commandId,
+          method: msg.method,
+          status: "success",
+          data
+        }));
       } catch (err) {
         socket.send(JSON.stringify({
           type: "command.result",
@@ -3075,6 +3230,9 @@ function getDeviceCapabilities() {
         },
         "device.captureScreen": {
           supported: true
+        },
+        "device.display.setOnOffTimer": {
+          supported: typeof window.webapis?.systemcontrol?.setPanelMute === "function"
         }
       }
     };
@@ -3096,6 +3254,9 @@ function getDeviceCapabilities() {
       },
       "device.captureScreen": {
         supported: true
+      },
+      "device.display.setOnOffTimer": {
+        supported: false
       }
     }
   };

@@ -4015,7 +4015,10 @@ function findPlaylistInPolicyByKey(policy, key) {
   return null;
 }
 
-/** When several playlists are active, prefer the run window that started most recently. */
+/** When several playlists are active, prefer the run window that started most recently.
+ *  Always-on (no schedule) playlists score 0; on ties, prefer the later entry in the
+ *  policy array so a later-published unscheduled playlist overrides earlier ones.
+ */
 function scheduleActivePriorityScore(schedule) {
   return getScheduleStartMs(schedule) ?? 0;
 }
@@ -4031,7 +4034,8 @@ function pickActiveScheduledPlaylist(policy, now = new Date()) {
     if (!isPlaylistActive(playlist, now)) continue;
 
     const score = scheduleActivePriorityScore(playlist.schedule);
-    if (score > bestScore) {
+    // Use >= so later equal-score playlists (typically later-published always-on) win.
+    if (score >= bestScore) {
       bestScore = score;
       best = {
         playlist,

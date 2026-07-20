@@ -218,49 +218,47 @@ html.orient-portrait-left {
   overflow: hidden;
 }
 
-html.orient-portrait-right body {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100vh;
-  height: 100vw;
-  transform-origin: top left;
-  transform: translate(100vw, 0) rotate(90deg);
-}
-
-html.orient-portrait-left body {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100vh;
-  height: 100vw;
-  transform-origin: top left;
-  transform: translate(0, 100vh) rotate(-90deg);
-}
+/* Effective rotation (getEffectiveRotationDeg in main.js) = appRotation −
+   systemRotation, one of 0 / 90 / 180 / 270. The body transform itself is
+   applied in JS with REAL pixel sizes (applyViewportRotationClasses) to avoid
+   Tizen vw/vh mismatches; the classes below only drive child fill rules. */
 
 /* Screen-filling elements: fall back to body's rotated dimensions
-   (so they don't keep using the physical viewport's vw/vh). */
-html.orient-portrait-right .contentPanel,
-html.orient-portrait-left .contentPanel,
-html.orient-portrait-right .contentArea,
-html.orient-portrait-left .contentArea,
-html.orient-portrait-right .idle-state-shell,
-html.orient-portrait-left .idle-state-shell {
+   (so they don't keep using the physical viewport's vw/vh). The intro
+   (orientation picker) is included so it fills the rotated body and rotates
+   together with the content — its options stay fully on-screen. */
+html.vp-rot-90 .contentPanel,
+html.vp-rot-180 .contentPanel,
+html.vp-rot-270 .contentPanel,
+html.vp-rot-90 .contentArea,
+html.vp-rot-180 .contentArea,
+html.vp-rot-270 .contentArea,
+html.vp-rot-90 .idle-state-shell,
+html.vp-rot-180 .idle-state-shell,
+html.vp-rot-270 .idle-state-shell,
+html.vp-rot-90 .intro-screen,
+html.vp-rot-180 .intro-screen,
+html.vp-rot-270 .intro-screen,
+html.vp-rot-90 .ambient,
+html.vp-rot-180 .ambient,
+html.vp-rot-270 .ambient {
   width: 100%;
   height: 100%;
   inset: 0;
 }
 
-/* Intro screen always shows in physical landscape so the user
-   can pick orientation. The current flow hides intro before
-   applyOrientation() runs, so no counter-rotation needed. */
-
 /* ============================================================
    INTRO SCREEN (first-launch orientation picker)
    ============================================================ */
 .intro-screen {
-  position: fixed;
+  /* This layer belongs to the logical app canvas (the transformed body), not
+     to Tizen's physical viewport. Absolute positioning keeps its 50% centre
+     identical in every system/app orientation combination. */
+  position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
   z-index: 1000;
   background: #050505;
   color: #fff;
@@ -270,14 +268,17 @@ html.orient-portrait-left .idle-state-shell {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 6vh 8vw;
+  padding: calc(var(--vph, 100vh) * 0.06) calc(var(--vpw, 100vw) * 0.08);
   overflow: hidden;
 }
 
 .intro-screen .ambient,
 .ambient {
-  position: fixed;
+  position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
   pointer-events: none;
   z-index: 1001;
   background:
@@ -287,13 +288,13 @@ html.orient-portrait-left .idle-state-shell {
 
 .intro-screen .hero-wrap {
   text-align: center;
-  margin-bottom: 6vh;
+  margin-bottom: calc(var(--vph, 100vh) * 0.06);
 }
 
 .intro-screen .hero-type {
   font-family: 'JetBrains Mono', ui-monospace, monospace;
   font-weight: 300;
-  font-size: clamp(48px, 9vw, 140px);
+  font-size: clamp(48px, calc(var(--vpw, 100vw) * 0.09), 140px);
   letter-spacing: 0.04em;
   line-height: 1;
   display: inline-flex;
@@ -324,11 +325,11 @@ html.orient-portrait-left .idle-state-shell {
 
 .intro-screen .tagline {
   font-weight: 300;
-  font-size: clamp(20px, 2.4vw, 36px);
+  font-size: clamp(20px, calc(var(--vpw, 100vw) * 0.024), 36px);
   letter-spacing: -0.015em;
   line-height: 1.2;
   color: #b0b0b0;
-  margin-top: 4vh;
+  margin-top: calc(var(--vph, 100vh) * 0.04);
   text-align: center;
   opacity: 0;
   transform: translateY(8px);
@@ -347,7 +348,7 @@ html.orient-portrait-left .idle-state-shell {
 }
 
 .intro-screen .orient-section {
-  margin-top: 8vh;
+  margin-top: calc(var(--vph, 100vh) * 0.08);
   opacity: 0;
   transform: translateY(12px);
   transition: opacity 1s cubic-bezier(0.22, 1, 0.36, 1) 0.6s,
@@ -437,7 +438,7 @@ html.orient-portrait-left .idle-state-shell {
 }
 
 .intro-screen .next-section {
-  margin-top: 7vh;
+  margin-top: calc(var(--vph, 100vh) * 0.07);
   opacity: 0;
   transform: translateY(8px);
   transition: opacity 0.8s cubic-bezier(0.22, 1, 0.36, 1) 0.9s,
@@ -489,14 +490,14 @@ html.orient-portrait-left .idle-state-shell {
    vertically and are wider, optimized for a tall viewport.
    ============================================================ */
 .intro-screen.intro-portrait .hero-type {
-  font-size: clamp(36px, 11vw, 120px);
+  font-size: clamp(36px, calc(var(--vpw, 100vw) * 0.11), 120px);
 }
 .intro-screen.intro-portrait .tagline {
-  font-size: clamp(20px, 4vw, 44px);
+  font-size: clamp(20px, calc(var(--vpw, 100vw) * 0.04), 44px);
   max-width: 90%;
 }
 .intro-screen.intro-portrait .orient-section {
-  margin-top: 8vh;
+  margin-top: calc(var(--vph, 100vh) * 0.08);
   max-width: 480px;
   width: 100%;
 }
@@ -532,7 +533,7 @@ html.orient-portrait-left .idle-state-shell {
   font-size: 12px;
 }
 .intro-screen.intro-portrait .next-section {
-  margin-top: 6vh;
+  margin-top: calc(var(--vph, 100vh) * 0.06);
 }
 .intro-screen.intro-portrait .next-btn {
   padding: 18px 44px;
@@ -547,11 +548,12 @@ html.orient-portrait-left .idle-state-shell {
 
 .contentPanel{
     display: none;
-    position: fixed;
+    position: absolute;
     inset: 0;
     /* background: black; */
     width: 100%;
     height: 100%;
+    box-sizing: border-box;
 }
 
 .DownloadStatus{

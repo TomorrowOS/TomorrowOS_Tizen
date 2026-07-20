@@ -441,6 +441,43 @@ function normalizeCmsEndpointInput(raw) {
 }
 
 /**
+ * Candidate WebSocket URLs for one CMS host.
+ * Vercel Functions WebSockets mount under `/api` — try that when origin WS fails.
+ * @param {string} wsUrl
+ * @returns {string[]}
+ */
+function cmsWebSocketCandidates(wsUrl) {
+  let u;
+  try {
+    u = new URL(wsUrl);
+  } catch {
+    return [wsUrl];
+  }
+  const candidates = [];
+  const push = (href) => {
+    if (href && !candidates.includes(href)) candidates.push(href);
+  };
+  push(u.href);
+  const base = `${u.protocol}//${u.host}`;
+  const path = u.pathname || "/";
+  if (path === "/" || path === "") {
+    push(`${base}/`);
+    push(`${base}/api`);
+    push(`${base}/api/`);
+  } else if (path === "/api" || path === "/api/") {
+    push(`${base}/`);
+    push(`${base}/api`);
+  }
+  // Hosted on Vercel: always include Function mount paths
+  if (/\.vercel\.app$/i.test(u.hostname) || /\.vercel\.dev$/i.test(u.hostname)) {
+    push(`${base}/`);
+    push(`${base}/api`);
+    push(`${base}/api/`);
+  }
+  return candidates;
+}
+
+/**
  * Open a short-lived WebSocket to verify the CMS accepts connections.
  * @param {string} wsUrl
  * @param {number} timeoutMs
@@ -478,6 +515,23 @@ function verifyCmsWebSocketReachable(wsUrl, timeoutMs) {
       if (!settled) done(false);
     };
   });
+}
+
+/**
+ * Try WebSocket candidates until one connects. Returns the working URL or null.
+ * @param {string} wsUrl
+ * @param {number} timeoutMs
+ * @returns {Promise<string|null>}
+ */
+async function resolveReachableCmsWebSocket(wsUrl, timeoutMs) {
+  const candidates = cmsWebSocketCandidates(wsUrl);
+  const perTry = Math.max(2500, Math.floor((timeoutMs || 12000) / candidates.length));
+  for (const candidate of candidates) {
+    // eslint-disable-next-line no-await-in-loop
+    const ok = await verifyCmsWebSocketReachable(candidate, perTry);
+    if (ok) return candidate;
+  }
+  return null;
 }
 
 const cmsSetupScreen = document.getElementById("cmsSetupScreen");
@@ -892,14 +946,205 @@ function isPortraitOrientation() {
   return orient === "portrait-right" || orient === "portrait-left";
 }
 
-/** Content coordinates: portrait swaps physical width/height. */
-function getLogicalDisplaySize() {
-  const physicalW = window.screen.width || 1920;
-  const physicalH = window.screen.height || 1080;
-  if (isPortraitOrientation()) {
-    return { width: physicalH, height: physicalW };
+/**
+ * ORIENTATION MODEL — "system-invariant" composition.
+ *
+ * Final on-screen picture = systemRotation + domRotation.
+ * We want the picture to ALWAYS look like the app-selected orientation,
+ * regardless of whether the Tizen system is landscape or portrait, so:
+ *
+ *     domRotation = appRotation − systemRotation   (mod 360)
+ *
+ * Result: system landscape behaves exactly like before (systemRotation = 0,
+ * so domRotation = appRotation), and system portrait produces the SAME visual
+ * as the old landscape behavior for each app orientation.
+ */
+
+/** App-selected content rotation, degrees. Independent of the system. */
+function getAppRotationDeg() {
+  const o = getSavedOrientation();
+  if (o === "portrait-right") return 90;
+  if (o === "portrait-left") return 270;
+  return 0; // landscape
+}
+
+/**
+ * Rotation the SYSTEM applied to our webview, degrees:
+ *   0        → webview is landscape-shaped (system landscape / not rotated)
+ *   90 / 270 → webview is portrait-shaped  (system portrait)
+ *
+ * We read the ACTUAL rendered shape (innerWidth/Height, then screen) — NOT
+ * DEVICE_ORIENTATION, which reflects the gravity sensor and is unrelated to
+ * the display orientation (that was the earlier bug).
+ */
+function getSystemRotationDeg() {
+  let w = window.innerWidth || document.documentElement.clientWidth || 0;
+  let h = window.innerHeight || document.documentElement.clientHeight || 0;
+  if (!w || !h) {
+    w = window.screen?.width || 0;
+    h = window.screen?.height || 0;
   }
-  return { width: physicalW, height: physicalH };
+  const portrait = w && h ? h > w : false;
+  if (!portrait) return 0;
+  // This panel's system Portrait is a 270° rotation of the webview. (If a unit
+  // ever renders upside down / with 90°↔270° swapped, flip this to 90.)
+  return 270;
+}
+
+function isSystemPortrait() {
+  return getSystemRotationDeg() !== 0;
+}
+
+/**
+ * Net rotation to apply to DOM/video: one of 0 / 90 / 180 / 270.
+ *
+ * Composition: finalPicture = systemRotation + domRotation, and we want the
+ * picture to match the APP-selected orientation, so domRotation = app − system.
+ *
+ * With the auto-sync (see syncOrientationToSystem) the DEFAULT after a system
+ * switch is app = 270 for portrait / app = 0 for landscape — both give
+ * domRotation 0 (vp-rot-0), the confirmed full-screen look. The user can then
+ * manually pick another app orientation and this composition renders it.
+ */
+function getEffectiveRotationDeg() {
+  return ((getAppRotationDeg() - getSystemRotationDeg()) % 360 + 360) % 360;
+}
+
+/** Content canvas size in CSS pixels after the effective rotation. */
+function getLogicalDisplaySize() {
+  const w = window.innerWidth || window.screen.width || 1920;
+  const h = window.innerHeight || window.screen.height || 1080;
+  const deg = getEffectiveRotationDeg();
+  if (deg === 90 || deg === 270) return { width: h, height: w };
+  return { width: w, height: h };
+}
+
+/**
+ * AVPlayer hardware rotation.
+ *
+ * The AVPlay plane is composited BELOW the browser and is NOT re-rotated by the
+ * Tizen firmware when the system is set to portrait (unlike the DOM viewport,
+ * which is system-oriented). So — unlike the DOM (getEffectiveRotationDeg =
+ * app − system) — the video plane must rotate by the APP orientation ALONE to
+ * end up matching the images. In system landscape (system = 0) this is
+ * identical to the old app − system value, so that path is unchanged; it only
+ * fixes the system-portrait case.
+ */
+function getEffectiveAvPlayRotation() {
+  // AVPlay rotates the video plane opposite to the DOM transform convention.
+  const inv = (360 - getAppRotationDeg()) % 360;
+  return `PLAYER_DISPLAY_ROTATION_${inv}`;
+}
+
+/**
+ * Display rect for the AVPlay plane, in the panel's NATIVE (landscape)
+ * coordinate space. window.screen can report system-oriented dimensions
+ * (e.g. 1080×1920 in system portrait), which would squash the video on the
+ * native-landscape plane — so always feed AVPlay the landscape rect (wider
+ * side = width) and let setDisplayRotation orient the pixels.
+ */
+function getAvPlayDisplayRect() {
+  const sw = window.screen.width || 1920;
+  const sh = window.screen.height || 1080;
+  return { width: Math.max(sw, sh), height: Math.min(sw, sh) };
+}
+
+function applyViewportRotationClasses() {
+  const html = document.documentElement;
+  const body = document.body;
+  if (!html) return;
+  const deg = getEffectiveRotationDeg();
+  html.classList.remove("vp-rot-0", "vp-rot-90", "vp-rot-180", "vp-rot-270");
+  html.classList.add(`vp-rot-${deg}`);
+
+  // Drive the rotation with REAL pixel values (innerWidth/innerHeight) instead
+  // of CSS vw/vh. On Tizen with screen-orientation=auto, vw/vh can disagree
+  // with the actual viewport, which made the translate() offsets wrong →
+  // horizontal shift / content pushed down. Pixels remove that ambiguity.
+  const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+
+  // Logical (post-rotation) box the content fills, exposed for rotation-aware
+  // UI (intro picker) so it never sizes against the wrong axis.
+  const logicalW = deg === 90 || deg === 270 ? vh : vw;
+  const logicalH = deg === 90 || deg === 270 ? vw : vh;
+  try {
+    html.style.setProperty("--vpw", `${logicalW}px`);
+    html.style.setProperty("--vph", `${logicalH}px`);
+  } catch (_) {}
+
+  if (!body) return;
+  if (deg === 0 || !vw || !vh) {
+    body.style.position = "";
+    body.style.top = "";
+    body.style.left = "";
+    body.style.width = "";
+    body.style.height = "";
+    body.style.minWidth = "";
+    body.style.minHeight = "";
+    body.style.maxWidth = "";
+    body.style.maxHeight = "";
+    body.style.boxSizing = "";
+    body.style.transformOrigin = "";
+    body.style.transform = "";
+    return;
+  }
+  body.style.position = "absolute";
+  body.style.top = "0";
+  body.style.left = "0";
+  // The stylesheet's min-height: 100% resolves against the PHYSICAL viewport.
+  // In system portrait + app landscape that would force this logical 1920x1080
+  // canvas back to 1920px tall and push its centre/options below the screen.
+  // Pin all four dimensions to the logical canvas while it is rotated.
+  body.style.minWidth = "0";
+  body.style.minHeight = "0";
+  body.style.maxWidth = "none";
+  body.style.maxHeight = "none";
+  body.style.boxSizing = "border-box";
+  body.style.transformOrigin = "top left";
+  if (deg === 90) {
+    body.style.width = `${vh}px`;
+    body.style.height = `${vw}px`;
+    body.style.transform = `translate(${vw}px, 0) rotate(90deg)`;
+  } else if (deg === 270) {
+    body.style.width = `${vh}px`;
+    body.style.height = `${vw}px`;
+    body.style.transform = `translate(0, ${vh}px) rotate(-90deg)`;
+  } else if (deg === 180) {
+    body.style.width = `${vw}px`;
+    body.style.height = `${vh}px`;
+    body.style.transform = `translate(${vw}px, ${vh}px) rotate(180deg)`;
+  }
+}
+
+function onSystemOrientationMaybeChanged() {
+  // If the SYSTEM orientation changed, auto-apply that system's default app
+  // orientation and reload for a clean re-init (matches the Red-A reselect
+  // flow). Otherwise just refresh the rotation classes.
+  if (syncOrientationToSystem()) {
+    try { markOrientReloadPending(); } catch (_) {}
+    try { location.reload(); } catch (_) {}
+    return;
+  }
+  applyViewportRotationClasses();
+}
+
+/** Watch for runtime system-orientation changes (best effort). */
+function initSystemOrientationWatch() {
+  try {
+    const orient = window.screen?.orientation;
+    if (orient && typeof orient.addEventListener === "function") {
+      orient.addEventListener("change", onSystemOrientationMaybeChanged);
+    }
+  } catch (_) {}
+  try {
+    if (typeof window.matchMedia === "function") {
+      const mq = window.matchMedia("(orientation: portrait)");
+      const handler = () => onSystemOrientationMaybeChanged();
+      if (typeof mq.addEventListener === "function") mq.addEventListener("change", handler);
+      else if (typeof mq.addListener === "function") mq.addListener(handler);
+    }
+  } catch (_) {}
 }
 
 function isLayoutViewportInflated() {
@@ -1236,6 +1481,36 @@ function getSavedOrientation() {
   }
 }
 
+// Remembers which system orientation we last auto-applied a default for, so we
+// only override the app orientation when the SYSTEM actually changes (leaving
+// the user's manual choice intact while the system stays put).
+const SYSTEM_ORIENT_KEY = "tomorrowos.lastSystemOrient";
+
+/** Default app orientation for a given system orientation. */
+function defaultOrientForSystem(portrait) {
+  // system portrait → app 270° (portrait-left); system landscape → app 0°.
+  return portrait ? "portrait-left" : "landscape";
+}
+
+/**
+ * When the system orientation differs from the last one we recorded, auto-set
+ * the app orientation to that system's default. Returns true when it changed.
+ * Manual picks (intro / Red-A) are preserved because they don't move the
+ * system orientation.
+ */
+function syncOrientationToSystem() {
+  const portrait = isSystemPortrait();
+  const cur = portrait ? "portrait" : "landscape";
+  let last = null;
+  try { last = localStorage.getItem(SYSTEM_ORIENT_KEY); } catch (_) {}
+  if (last === cur) return false;
+  try {
+    localStorage.setItem(SYSTEM_ORIENT_KEY, cur);
+    localStorage.setItem(ORIENTATION_KEY, defaultOrientForSystem(portrait));
+  } catch (_) {}
+  return true;
+}
+
 function showIntroUI() {
   const introScreen = document.getElementById("introScreen");
   const introAmbient = document.getElementById("introAmbient");
@@ -1243,6 +1518,9 @@ function showIntroUI() {
   if (pairingArea) pairingArea.style.display = "none";
   if (introAmbient) introAmbient.style.display = "block";
   if (introScreen) introScreen.style.display = "flex";
+  // Lay the picker out to match the physical viewport shape so that, after the
+  // shared vp-rot body rotation, the viewer sees the cards arranged correctly.
+  applyIntroLayoutForCurrentOrient();
   initIntroScreen();
 }
 
@@ -1434,8 +1712,11 @@ function resetIntroState() {
 function applyIntroLayoutForCurrentOrient() {
   const introScreen = document.getElementById("introScreen");
   if (!introScreen) return;
-  const orient = getSavedOrientation();
-  if (orient === "portrait-right" || orient === "portrait-left") {
+  // Layout variant follows the APP orientation (same rule as the quiet-state
+  // page in getIdleStatePage): app portrait (90°/270°) → portrait picker
+  // (vertical options); app landscape → landscape picker (horizontal). System
+  // orientation does not affect which variant is used.
+  if (isPortraitOrientation()) {
     introScreen.classList.add("intro-portrait");
   } else {
     introScreen.classList.remove("intro-portrait");
@@ -1639,6 +1920,16 @@ function attachRedKeyHandler() {
   console.log("[TomorrowOS] red-key listener attached");
 }
 
+let viewportRotationListenerAttached = false;
+function ensureViewportRotationListener() {
+  if (viewportRotationListenerAttached) return;
+  viewportRotationListenerAttached = true;
+  try {
+    window.addEventListener("resize", onSystemOrientationMaybeChanged);
+    window.addEventListener("orientationchange", onSystemOrientationMaybeChanged);
+  } catch (_) {}
+}
+
 function applyOrientation() {
   const orient = getSavedOrientation();
   const html = document.documentElement;
@@ -1649,6 +1940,12 @@ function applyOrientation() {
     "orient-portrait-left"
   );
   html.classList.add(`orient-${orient}`);
+
+  // System-invariant DOM rotation: domRotation = appRotation − systemRotation,
+  // so the picture looks the same for a given app orientation whether the
+  // Tizen system is landscape or portrait.
+  applyViewportRotationClasses();
+  ensureViewportRotationListener();
 
   const page = getIdleStatePage();
   const orientChanged = idleStateLoadedSrc && idleStateLoadedSrc !== page;
@@ -1735,18 +2032,18 @@ async function onCmsEndpointSaveClick() {
   cmsEndpointSaveBtn.disabled = true;
   cmsSetupError.textContent = "Connecting...";
 
-  const ok = await verifyCmsWebSocketReachable(normalized, 12000);
+  const reachable = await resolveReachableCmsWebSocket(normalized, 15000);
   cmsEndpointSaveBtn.disabled = false;
 
-  if (!ok) {
+  if (!reachable) {
     cmsSetupError.textContent =
       "Could not connect. Check the URL, firewall, and that the CMS is running.";
     requestAnimationFrame(() => focusCmsConnectButton());
     return;
   }
 
-  persistCmsEndpoint(normalized);
-  setCmsEndpoints(normalized);
+  persistCmsEndpoint(reachable);
+  setCmsEndpoints(reachable);
   clearPairedState();
   discardStalePlaybackCache();
   showPairingUiWaitingForCode();
@@ -1918,15 +2215,12 @@ function shouldScreenBeOn(timer, now = new Date()) {
 function applyOnOffTimerNow(reason) {
   const timer = loadOnOffTimer();
   if (!timer) {
-    if (lastAppliedPanelMute === true) {
-      try {
-        setPanelMuteState(false);
-        console.log("[TomorrowOS][onOffTimer] unmuted (no timer)", reason || "");
-      } catch (err) {
-        console.error("[TomorrowOS][onOffTimer] unmute failed:", err);
-      }
-    }
-    return { applied: false, muted: false, timer };
+    // No schedule: leave mute/unmute as-is (do not force unmute on clear).
+    return {
+      applied: false,
+      muted: lastAppliedPanelMute === true,
+      timer: null
+    };
   }
 
   const screenOn = shouldScreenBeOn(timer);
@@ -1960,16 +2254,40 @@ function ensureOnOffTimerScheduler() {
 }
 
 function setOnOffTimerFromCms(timerInput) {
+  const clearRequested =
+    timerInput == null ||
+    timerInput === false ||
+    (typeof timerInput === "object" &&
+      (timerInput.clear === true ||
+        (Object.keys(timerInput).length === 0)));
+
+  if (clearRequested) {
+    persistOnOffTimer(null);
+    console.log(
+      "[TomorrowOS][onOffTimer] cleared; display state unchanged",
+      "muted=",
+      lastAppliedPanelMute === true
+    );
+    return {
+      onOffTimer: null,
+      muted: lastAppliedPanelMute === true,
+      applied: false,
+      message:
+        "On/off timer cleared; screen stays in current on/off state until a timer is set again"
+    };
+  }
+
   const normalized = persistOnOffTimer(timerInput);
+  if (!normalized) {
+    throw new Error("Invalid on/off timer (turnOnAt/turnOffAt required, HH:mm, different)");
+  }
   ensureOnOffTimerScheduler();
   const result = applyOnOffTimerNow("cms-set");
   return {
     onOffTimer: normalized,
     muted: Boolean(result.muted),
     applied: Boolean(result.applied),
-    message: normalized
-      ? "On/off timer saved (panel mute schedule)"
-      : "On/off timer cleared"
+    message: "On/off timer saved (panel mute schedule)"
   };
 }
 
@@ -2631,7 +2949,7 @@ function buildDeviceHandshake() {
 
   return {
     platform: "tizen",
-    playerVersion: "1.0.0",
+    playerVersion: "1.1.0",
     deviceName: model || "Samsung Display",
     system: "Tizen",
     serialNumber,
@@ -2904,7 +3222,11 @@ function connect() {
 
     if (msg.type === "command" && msg.method === "device.display.setOnOffTimer") {
       try {
-        const timerInput = msg.params?.onOffTimer ?? msg.params;
+        const params = msg.params && typeof msg.params === "object" ? msg.params : {};
+        const timerInput =
+          Object.prototype.hasOwnProperty.call(params, "onOffTimer")
+            ? params.onOffTimer
+            : params;
         const data = setOnOffTimerFromCms(timerInput);
         socket.send(JSON.stringify({
           type: "command.result",
@@ -3106,7 +3428,7 @@ function getHiddenDeviceMenuRows() {
     else cmsConnection = "Disconnected";
   }
 
-  let playerVersion = "1.0.0";
+  let playerVersion = "1.1.0";
   try {
     playerVersion = buildDeviceHandshake().playerVersion || playerVersion;
   } catch (_) {}
@@ -3195,6 +3517,10 @@ window.onload = function () {
   registerTvColorKeys();
   attachRedKeyHandler();
   attachHiddenMenuHandler();
+  // Seed the app orientation from the current system orientation (silent — no
+  // reload on initial load). Runtime changes are handled by the watcher.
+  syncOrientationToSystem();
+  initSystemOrientationWatch();
 
   if (!isIntroCompleted()) {
     showIntroUI();
@@ -5046,19 +5372,12 @@ function ensureAvPlayDualPlayers() {
 }
 
 function applyAvPlayDualDisplaySettings(player, orient) {
-  const screenW = window.screen.width || 1920;
-  const screenH = window.screen.height || 1080;
+  const { width: screenW, height: screenH } = getAvPlayDisplayRect();
   try {
     player.setDisplayRect(0, 0, screenW, screenH);
   } catch (_) {}
   try {
-    if (orient === "portrait-left") {
-      player.setDisplayRotation("PLAYER_DISPLAY_ROTATION_90");
-    } else if (orient === "portrait-right") {
-      player.setDisplayRotation("PLAYER_DISPLAY_ROTATION_270");
-    } else {
-      player.setDisplayRotation("PLAYER_DISPLAY_ROTATION_0");
-    }
+    player.setDisplayRotation(getEffectiveAvPlayRotation());
   } catch (_) {}
   try {
     player.setDisplayMethod("PLAYER_DISPLAY_MODE_FULL_SCREEN");
@@ -5650,8 +5969,7 @@ async function mountAvPlayVideo(layerEl, url, orient, options = {}) {
       avPlaySingleLastOpenUrl = playUri;
       webapis.avplay.open(playUri);
 
-      const screenW = window.screen.width || 1920;
-      const screenH = window.screen.height || 1080;
+      const { width: screenW, height: screenH } = getAvPlayDisplayRect();
       try {
         webapis.avplay.setDisplayRect(0, 0, screenW, screenH);
       } catch (e) {
@@ -5659,14 +5977,9 @@ async function mountAvPlayVideo(layerEl, url, orient, options = {}) {
       }
 
       try {
-        if (orient === "portrait-left") {
-          webapis.avplay.setDisplayRotation("PLAYER_DISPLAY_ROTATION_90");
-        } else if (orient === "portrait-right") {
-          webapis.avplay.setDisplayRotation("PLAYER_DISPLAY_ROTATION_270");
-        } else {
-          // Landscape playback: keep/restore zero rotation.
-          webapis.avplay.setDisplayRotation("PLAYER_DISPLAY_ROTATION_0");
-        }
+        // Rotation is decided against the ACTUAL system viewport so video
+        // fills the screen whether Tizen is set to landscape or portrait.
+        webapis.avplay.setDisplayRotation(getEffectiveAvPlayRotation());
       } catch (e) {
         setDebug("AVPlayer setDisplayRotation failed: " + e.message);
       }

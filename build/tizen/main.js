@@ -1532,6 +1532,24 @@ function hideIntroUI() {
   detachIntroKeyHandler();
 }
 
+/** Card matching the current app orientation (system sync / last pick). */
+function getIntroCardForCurrentOrient() {
+  const orient = getSavedOrientation() || "landscape";
+  return (
+    document.querySelector(`.orient-card[data-orient="${orient}"]`) ||
+    document.querySelector('.orient-card[data-orient="landscape"]') ||
+    document.querySelector(".orient-card")
+  );
+}
+
+/** Select + focus the option that matches the actual current rotation. */
+function preselectIntroOrientFromCurrent() {
+  const card = getIntroCardForCurrentOrient();
+  if (!card) return;
+  selectOrient(card);
+  try { card.focus(); } catch (_) {}
+}
+
 function initIntroScreen() {
   if (introInitialized) return;
   introInitialized = true;
@@ -1556,10 +1574,9 @@ function initIntroScreen() {
       }, 500);
       setTimeout(() => {
         if (orientSection) orientSection.classList.add("show");
-        const firstCard = document.querySelector(".orient-card");
-        if (firstCard) {
-          try { firstCard.focus(); } catch (_) {}
-        }
+        // Default cursor/selection = actual current rotation (e.g. system
+        // portrait → 270° / portrait-left after syncOrientationToSystem).
+        preselectIntroOrientFromCurrent();
       }, 1300);
       setTimeout(() => {
         if (nextSection) nextSection.classList.add("show");

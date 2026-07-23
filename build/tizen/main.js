@@ -2232,12 +2232,26 @@ function shouldScreenBeOn(timer, now = new Date()) {
 function applyOnOffTimerNow(reason) {
   const timer = loadOnOffTimer();
   if (!timer) {
-    // No schedule: leave mute/unmute as-is (do not force unmute on clear).
-    return {
-      applied: false,
-      muted: lastAppliedPanelMute === true,
-      timer: null
-    };
+    // No schedule: always restore panel output (clear / reboot must not stay muted).
+    if (lastAppliedPanelMute === false) {
+      return { applied: false, muted: false, timer: null };
+    }
+    try {
+      setPanelMuteState(false);
+      console.log(
+        "[TomorrowOS][onOffTimer] panel unmute (no timer)",
+        reason || ""
+      );
+      return { applied: true, muted: false, timer: null };
+    } catch (err) {
+      console.error("[TomorrowOS][onOffTimer] unmute failed:", err);
+      return {
+        applied: false,
+        muted: lastAppliedPanelMute === true,
+        timer: null,
+        error: err.message
+      };
+    }
   }
 
   const screenOn = shouldScreenBeOn(timer);
@@ -2280,17 +2294,12 @@ function setOnOffTimerFromCms(timerInput) {
 
   if (clearRequested) {
     persistOnOffTimer(null);
-    console.log(
-      "[TomorrowOS][onOffTimer] cleared; display state unchanged",
-      "muted=",
-      lastAppliedPanelMute === true
-    );
+    const result = applyOnOffTimerNow("cms-clear");
     return {
       onOffTimer: null,
-      muted: lastAppliedPanelMute === true,
-      applied: false,
-      message:
-        "On/off timer cleared; screen stays in current on/off state until a timer is set again"
+      muted: Boolean(result.muted),
+      applied: Boolean(result.applied),
+      message: "On/off timer cleared; panel unmuted"
     };
   }
 
@@ -2966,7 +2975,7 @@ function buildDeviceHandshake() {
 
   return {
     platform: "tizen",
-    playerVersion: "1.1.0",
+    playerVersion: "1.2.0",
     deviceName: model || "Samsung Display",
     system: "Tizen",
     serialNumber,
@@ -3066,7 +3075,10 @@ function connect() {
     }
 
     if (msg.type === "pairing.code" && msg.method === "tomorrowos.pairing.createCode") {
-      showUnpairedPairingCode(msg.code);
+      // Ignore stale codes after pairing.verified (late hello / reconnect race).
+      if (!isDevicePaired()) {
+        showUnpairedPairingCode(msg.code);
+      }
     }
 
     if (msg.type === "device.resumed" && msg.method === "tomorrowos.pairing.resume") {
@@ -3445,7 +3457,7 @@ function getHiddenDeviceMenuRows() {
     else cmsConnection = "Disconnected";
   }
 
-  let playerVersion = "1.1.0";
+  let playerVersion = "1.2.0";
   try {
     playerVersion = buildDeviceHandshake().playerVersion || playerVersion;
   } catch (_) {}

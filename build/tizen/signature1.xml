@@ -9,13 +9,13 @@ RhLxto4NyQ==</DigestValue>
 </Reference>
 <Reference URI="author-signature.xml">
 <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
-<DigestValue>7czxFmgFXcAd7gT5DrIigLHiUwM4LEJECxBr5uoA01+tzw/MjFYsGiFdAfnvwec+TL1/IzGF8UTb
-b1p8QVs6BA==</DigestValue>
+<DigestValue>JhkDu2oClZNmJjB/btFF4UBNluM5w1MrHHJtuNgaOzvKLAbbygclKPfE+9cRx3EQ2IsDSU89Y+sz
+eoixZUydxw==</DigestValue>
 </Reference>
 <Reference URI="config.xml">
 <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
-<DigestValue>m27LaXpv68fKzE0xYOwIjpJX+Oij21j69ZJqhZ7xm4bpxojniF4RNyZFNg5S9gzopxBMbY0z3tOQ
-+EARTSyHrg==</DigestValue>
+<DigestValue>TEuJrEkFQMBVBgg2UdlRc7mZ4+iC67uLL2ibYYFm4a9Hs9af6G9LACDonk8vkSP5vkXNEx+sYtyW
+hBLXDM2lKg==</DigestValue>
 </Reference>
 <Reference URI="index.html">
 <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
@@ -24,8 +24,8 @@ pzZ6+caJ+A==</DigestValue>
 </Reference>
 <Reference URI="main.js">
 <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
-<DigestValue>gvYGYhuqiHcKakP5FCiaNp1YGQ7q2u9yx4Yx4liMaYuVdEQ0yLL+ytBDJkrbw/700+WP+hKrqwnQ
-QFJmfEId1A==</DigestValue>
+<DigestValue>37hTRwSAgn+vkeCAH9txGORaIoToJGBz+Xdpkw7kxfp1vN4Y/8OKSjw6CxUMMtZGgVMyT2rPJmjM
+XwQmLXWboA==</DigestValue>
 </Reference>
 <Reference URI="quiet-state-bind.js">
 <DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha512"></DigestMethod>
@@ -57,11 +57,11 @@ GyvKX9Snig==</DigestValue>
 </Reference>
 </SignedInfo>
 <SignatureValue>
-EiNSqgSihiklG4/K8jHG29mZOOoff9OIr/+nDorkmb+Hpariz+oWLdibn3sHk8ykV41HYlmTlsdZ
-UXr2cTORewlBHv5zrVEFm7SMjT97aIGKyaUtRytCHIq9UcSDBPA2lidT9K8roHxC2rO5Zh1g6lrQ
-HlVU2RsxNYzbHcb0YsDxsuU8KPRynyGJm/d25D9xxUhVfuoE1RbgyrNF5JSTW5I11tz+fVPBO46G
-25jLYtTmaOE82E2g40wdRI4rEtsk3HO4Oxfj7v7S8fAMp5hRROXAj0cNAJFqfvf59DbUP1EqWZUN
-T/nvVoR3R8hGbz5+27PUDG4N4qFVkLnQYnCQhg==
+SLF0EbS/sFYH1P9Fq3TqyRy8DPV9ZVYUTGRtwx+kjPquRt66X65R/y6wdWgrMvjMdXXaqPZJxpZD
+haWV0kERDqImXN44y3vGH5HxnvYfn5HWZIaka/Rv3N+HSnwHOoVNpaByzqaBQKQE1XMgzBfURE63
+Ddjr2kQecl008N4xdB4CiilqGShiCKCKgDPld/VoV+DpfZINa+SPcp1sbGPirP+TPY2J4rS0p5Y5
+j29sC49HVFMaDujCKSzohbUS/v5+ZFqtvNbKwPM4g0V+M/P+900JKrKI0CPNpFEJljLj9VdGrl5F
+PnjFWB756P4ND2PkM/C2KuupOwvcMa/trQGycw==
 </SignatureValue>
 <KeyInfo>
 <X509Data>

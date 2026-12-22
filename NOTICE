@@ -23,7 +23,7 @@ You may accurately state that your software is **built with TomorrowOS**, but yo
 - Modify or redistribute the TomorrowOS logo as your own branding.
 - Present a modified version of TomorrowOS as the official TomorrowOS project.
 
-Please refer to **TRADEMARK.md** for the complete trademark policy.
+Please refer to [TRADEMARK.md](https://github.com/TomorrowOS/TomorrowOS/blob/main/TRADEMARK.md) for the complete trademark policy.
 
 ---
 
@@ -45,6 +45,6 @@ If you redistribute TomorrowOS or derivative works, please comply with the requi
 
 For licensing information, see:
 
-- LICENSE
-- TRADEMARK.md
-- CONTRIBUTING.md
+- [LICENSE](./LICENSE)
+- [TRADEMARK.md](https://github.com/TomorrowOS/TomorrowOS/blob/main/TRADEMARK.md)
+- [CONTRIBUTING.mdx](https://github.com/TomorrowOS/TomorrowOS/blob/main/CONTRIBUTING.mdx)

@@ -2,7 +2,7 @@
 <widget xmlns="http://www.w3.org/ns/widgets"
         xmlns:tizen="http://tizen.org/ns/widgets"
         id="http://tomorrowos.com/tomorrowosmvp"
-        version="1.2.0"
+        version="1.0.0"
         viewmodes="maximized">
 
     <tizen:application id="uQXHoWEzoZ.tomorrowosmvp"
